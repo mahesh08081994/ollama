@@ -147,7 +147,11 @@ async def run(ctx: RunContext) -> dict[str, Any]:
     await ctx.phase("Triaging the shortlist", 0.5)
     triage = await MatcherAgent(
         ctx.gateway, ctx.log, user_id=ctx.user_id, run_id=ctx.run_id
-    ).triage(career_graph=graph, jobs=[job for job, _ in kept])
+    ).triage(
+        career_graph=graph,
+        jobs=[job for job, _ in kept],
+        before_each=ctx.ensure_not_cancelled,
+    )
 
     deep: list[dict[str, Any]] = []
     for job, verdict in kept:

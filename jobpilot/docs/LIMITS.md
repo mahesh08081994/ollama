@@ -29,48 +29,59 @@ exhaust one. That is why the pipeline is a funnel:
 
 1. A deterministic Python prefilter — hard gates, then a weighted score. **Free.**
 2. One batched triage call for ten listings at a time, three calls in
-   flight, halving itself if the network cuts it off (below). **One call per
-   batch.**
+   flight. **One call per batch.** Ten is unmeasured against a working
+   gateway; `TRIAGE_BATCH_SIZE` and `TRIAGE_CONCURRENCY` exist because of that.
 3. A deep screen plus a critic pass, for the top 20 only. **Two calls each.**
 
 and why the gateway holds a rolling token budget (`CLAUDE_BUDGET_*`) that
 refuses to start work it cannot finish, rather than dying halfway through.
 
-### How long one call may take is not yours to decide
+### The CLI's own error text will mislead you
 
-Something between this service and the model will cut a long request off, and
-it will not be the model that does it. Two measured ceilings:
-
-| Where | Ceiling | Notes |
-|---|---|---|
-| The dev container's egress proxy | **183s** | Measured directly, twice: streaming and non-streaming died at 184s and 183s. Keeping the connection busy does not help — it is a duration cap, not an idle timeout. |
-| Azure Container Apps ingress | 240s | Platform default for HTTP requests. |
-
-This matters more than it sounds, because the Claude Code CLI reports a
-severed request as:
+The Claude Code CLI reports a credential that has stopped working the same way
+it reports a passing network blip:
 
 ```
 401; Authentication error · This may be a temporary network issue, please try again
 ```
 
-Both halves of that are wrong. The token is fine, and trying again reproduces
-the failure to the second. Taking the advice literally — adding the phrase to
-the retry list — turned a 3-minute failure into a 9-minute one and killed a
-run that had already fetched 2,512 live listings.
+Both halves of that can be wrong, and the sentence invites exactly the wrong
+response. Measured in this sandbox, on a prompt whose whole content was
+`Reply with exactly: {"ok":true}`:
 
-So the clock decides, not the message. A failure arriving after
-`CLAUDE_CUTOFF_AFTER_S` (default 120s, below both ceilings above) is raised as
-`CallTooLong` and never retried; the same wording arriving in under a second
-is treated as the transient blip it claims to be.
+| | |
+|---|---|
+| Time before the error surfaced | **185s** |
+| `duration_ms` the CLI reported for the API call | 123,380 |
+| Prompt size | 31 characters |
 
-The one agent that can act on it does. Triage halves its batch and retries the
-halves, down to a single listing, so the ceiling is **discovered rather than
-configured** — `TRIAGE_BATCH_SIZE` is a guess about someone else's timeout and
-will be wrong on some network. A listing that still cannot be scored alone is
-skipped and reported, never guessed at. The deep screen cannot split (one job
-per call by construction), so a cut-off there drops that job and the run
-continues; if every job is dropped, the run finishes and says so rather than
-offering an empty approval gate.
+Thirty-one characters. So when a run dies at a suspiciously constant 185
+seconds no matter how much work was in the call, the constant is the clue:
+nothing about the request is driving it.
+
+I misread that constant once, as a duration cap imposed by something between
+the service and the model, and built batch-splitting to fit under it. It was
+not a cap, batch size was never the variable, and the splitting tripled the
+waste before being removed. The lesson is cheap to write down and was not
+cheap to learn: **a failure mode that does not vary with the request is not
+about the request.**
+
+What survives is the one guard the evidence supports. A failure arriving after
+`CLAUDE_CUTOFF_AFTER_S` (default 120s) is raised as `SlowFailure` and not
+retried — not because the cause is known, but because a failure that took
+minutes is not the transient blip it claims to be, and three attempts turn a
+3-minute failure into a 9-minute one. A fast failure with identical wording is
+still treated as transient and retried.
+
+A triage batch that fails costs its own listings and nothing else: they stay
+on the board unscored, and the rest of the shortlist is still screened. The
+deep screen already worked this way. If every job fails, the run finishes and
+says so rather than offering an approval gate with nothing in it.
+
+**When the CLI's credential stops working there is no fix from inside the
+container.** The subscription-backed CLI is not a server credential — see
+section 1. `CLAUDE_MODE=api` with a key is the alternative, and it is billed
+per token, which is the thing the brief rules out.
 
 ---
 

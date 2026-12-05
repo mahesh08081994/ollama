@@ -149,14 +149,13 @@ memory, so closing the tab mid-decision loses nothing.
 **Cost control is the funnel.** Free deterministic prefilter, then one batched
 triage call per ten listings (three in flight at once), then two calls each
 for the top 20 only. The gateway holds a rolling token budget and refuses work
-it cannot finish. Ten is a retreat from twenty-five: fewer, larger calls are
-cheaper on paper, but a call carrying twenty-five structured verdicts runs for
-minutes, and long calls are the ones that get cut off mid-flight — the dev
-proxy severs any request at 183s, Container Apps ingress at 240s. A triage
-batch that gets cut off halves itself and retries the halves, so the ceiling
-is discovered rather than configured; `TRIAGE_BATCH_SIZE` and
-`TRIAGE_CONCURRENCY` only decide where it starts looking. See
-[docs/LIMITS.md](docs/LIMITS.md#how-long-one-call-may-take-is-not-yours-to-decide).
+it cannot finish. Ten is a middle, not a measurement: fewer, larger calls
+repeat less context and cost less, smaller ones lose less when one fails, and
+`TRIAGE_BATCH_SIZE` / `TRIAGE_CONCURRENCY` exist so the balance is yours. A
+batch that fails costs its own listings and nothing else — they stay unscored
+and the rest of the shortlist is still screened. See
+[docs/LIMITS.md](docs/LIMITS.md) for what the CLI's error text will tell you
+and why not to believe it.
 
 **Two rules are enforced in code, not prompts.** A resume suggestion with no
 evidence is refused by `apply_suggestions()`. A form plan is checked against

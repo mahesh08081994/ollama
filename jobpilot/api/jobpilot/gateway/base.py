@@ -90,19 +90,19 @@ class BudgetExceeded(GatewayError):
     """The rolling token budget for the current window is spent."""
 
 
-class CallTooLong(GatewayError):
-    """The call was cut off in flight, rather than answered or refused.
+class SlowFailure(GatewayError):
+    """A call that failed only after spending minutes failing.
 
-    Something between us and the model has a ceiling on how long one request
-    may take: a proxy, a load balancer, an ingress idle timeout. Measured in
-    the dev sandbox it is 183 seconds, and it applies to streaming and
-    non-streaming requests alike, so keeping the connection busy does not
-    help. Azure Container Apps' own ingress defaults to 240.
+    Observed: the CLI answers an unusable request with "401; Authentication
+    error · This may be a temporary network issue, please try again" — but
+    takes about 185 seconds to say so, having already retried internally
+    (`duration_ms` showed 123s of that spent on one API call). The wording
+    invites a retry; the duration is the reason not to take the invitation.
 
-    The distinction matters because the remedy is the opposite of a retry.
-    A rate limit or a 503 clears on its own, so asking again works. A call
-    that ran out of time will run out of time again, identically, for as long
-    as the work inside it stays the same size. The caller has to send less.
+    No claim is made here about *why* it was slow. The useful fact is
+    narrower: a failure that took this long is not the transient blip its own
+    message describes, and three attempts turn a 3-minute failure into a
+    9-minute one. Something is wrong that another identical call will not fix.
     """
 
     def __init__(self, message: str, *, elapsed_s: float) -> None:

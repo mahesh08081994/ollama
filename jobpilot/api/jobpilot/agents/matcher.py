@@ -19,10 +19,10 @@ import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Iterable
+from typing import Any, Awaitable, Callable, Iterable
 
 from ..config import get_settings
-from ..gateway import CallTooLong
+from ..gateway import GatewayError
 from ..models import Preferences
 from .base import Agent, STR, arr, enum, obj
 
@@ -353,6 +353,7 @@ Return one entry per listing id you were given, and no others."""
         jobs: list[dict[str, Any]],
         batch_size: int | None = None,
         concurrency: int | None = None,
+        before_each: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, dict[str, Any]]:
         """Returns {job_id: triage entry}. Batched to keep calls few.
 
@@ -360,17 +361,10 @@ Return one entry per listing id you were given, and no others."""
         a 50-listing shortlist waited out two of the slowest calls in the
         system end to end; the gateway's own cap still bounds the burst.
 
-        Two settings decide the shape, and they pull against each other.
         Bigger batches mean fewer calls and less repeated context, which is
-        cheaper. But a long call is the one that gets cut off by whatever sits
-        between this service and the model, so TRIAGE_BATCH_SIZE is a guess
-        about someone else's timeout.
-
-        Rather than rely on the guess being right, a batch that comes back
-        cut off is split in half and the halves are tried again, down to a
-        single listing. The ceiling gets discovered instead of configured:
-        set the batch too high and the first run pays a wasted call before
-        settling, which is the whole cost of being wrong.
+        cheaper; smaller ones lose less when a call fails. Ten is a middle
+        that has not been measured against a working gateway, so both numbers
+        are settings rather than constants.
         """
         settings = get_settings()
         if batch_size is None:
@@ -399,33 +393,28 @@ Return one entry per listing id you were given, and no others."""
 
         async def triage_batch(
             label: str, batch: list[dict[str, Any]]
-        ) -> list[dict[str, Any]]:
-            """One batch, halving itself for as long as it gets cut off."""
+        ) -> dict[str, Any] | None:
             async with semaphore:
+                # Checked per batch, not just per stage: a fifty-listing
+                # shortlist is a dozen calls, and a candidate who presses Stop
+                # should not keep paying for the rest of them out of a limited
+                # usage window.
+                if before_each is not None:
+                    await before_each()
                 await self.log.info(f"Triaging batch {label} ({len(batch)} listings)")
                 try:
-                    return [await ask_batch(batch)]
-                except CallTooLong as exc:
-                    if len(batch) <= 1:
-                        await self.log.warn(
-                            f"Batch {label} holds one listing and still could not "
-                            f"be triaged in {exc.elapsed_s:.0f}s — skipping "
-                            f"'{batch[0].get('title', 'this listing')}'. It stays "
-                            f"on the board unscored."
-                        )
-                        return []
+                    return await ask_batch(batch)
+                except GatewayError as exc:
+                    # One batch is a slice of the shortlist, not the shortlist.
+                    # Losing it costs the candidate those listings' verdicts;
+                    # raising would cost them the whole run, including the
+                    # stages already paid for.
                     await self.log.warn(
-                        f"Batch {label} was cut off after {exc.elapsed_s:.0f}s. "
-                        f"Splitting {len(batch)} listings in two and retrying."
+                        f"Batch {label} ({len(batch)} listings) could not be "
+                        f"triaged: {exc}. Those listings stay on the board "
+                        f"unscored."
                     )
-            # Outside the semaphore: the halves need slots of their own, and
-            # holding the parent's would deadlock a concurrency of one.
-            middle = len(batch) // 2
-            halves = await asyncio.gather(
-                triage_batch(f"{label}a", batch[:middle]),
-                triage_batch(f"{label}b", batch[middle:]),
-            )
-            return [payload for half in halves for payload in half]
+                    return None
 
         gathered = await asyncio.gather(
             *(
@@ -433,7 +422,7 @@ Return one entry per listing id you were given, and no others."""
                 for index, batch in enumerate(batches, start=1)
             )
         )
-        for payload in (payload for group in gathered for payload in group):
+        for payload in (payload for payload in gathered if payload is not None):
             for entry in payload.get("triage") or []:
                 job_id = str(entry.get("id") or "")
                 if job_id:

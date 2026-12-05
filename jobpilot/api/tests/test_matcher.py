@@ -16,7 +16,7 @@ import pytest
 
 from jobpilot.agents.matcher import MatcherAgent
 from jobpilot.config import get_settings
-from jobpilot.gateway import CallTooLong
+from jobpilot.gateway import SlowFailure
 from jobpilot.pipelines import discover
 from jobpilot.agents.matcher import (
     PREFILTER_WEIGHTS,
@@ -385,38 +385,48 @@ class TestTriageConcurrency:
         assert verdicts["0"]["decision"] == "deep_look"
         assert verdicts["29"]["decision"] == "deep_look"
 
-    async def test_a_cut_off_batch_splits_until_it_fits(self):
-        """The ceiling is discovered, not configured.
+    async def test_a_failed_batch_costs_only_its_own_listings(self):
+        """Losing a batch must not lose the run.
 
-        A sandbox proxy cut every request off at 183s; so does Azure Container
-        Apps ingress at 240s by default. Retrying an identical call just
-        reproduces the failure, so the batch halves instead.
+        Discovery spends its free stages first — 2,512 live listings fetched
+        and filtered before a single token. Raising from one batch throws that
+        away; the listings in the failed batch stay unscored instead.
         """
-        agent = _SplittingMatcher(tolerates=3)
+        agent = _FlakyMatcher(fail_on={2})
         verdicts = await agent.triage(
-            career_graph={}, jobs=self.listings(8), batch_size=8, concurrency=2
+            career_graph={}, jobs=self.listings(9), batch_size=3, concurrency=1
         )
-        assert len(verdicts) == 8, "a split lost listings"
-        assert agent.sizes[0] == 8, "the first attempt should use the configured size"
-        assert max(agent.sizes[1:]) <= 4, "the batch did not halve"
-        assert all(size <= 3 for size in agent.sizes if size in (1, 2, 3))
+        assert agent.calls == 3, "a failed batch should not stop the others"
+        assert len(verdicts) == 6, "the surviving batches' verdicts should land"
+        assert "3" not in verdicts and "4" not in verdicts and "5" not in verdicts
 
-    async def test_splitting_stops_at_one_listing(self):
-        """A listing nothing can triage is skipped, not retried forever."""
-        agent = _SplittingMatcher(tolerates=0)
+    async def test_every_batch_failing_is_not_an_exception(self):
+        agent = _FlakyMatcher(fail_on={1, 2, 3})
         verdicts = await agent.triage(
-            career_graph={}, jobs=self.listings(4), batch_size=4, concurrency=1
+            career_graph={}, jobs=self.listings(9), batch_size=3, concurrency=1
         )
-        assert verdicts == {}, "nothing should be invented for a listing never scored"
-        assert agent.sizes.count(1) == 4, "each listing should get exactly one solo try"
-        assert 1 <= min(agent.sizes)
+        assert verdicts == {}, "nothing should be invented for an unscored listing"
 
-    async def test_one_bad_listing_does_not_sink_the_rest(self):
-        agent = _SplittingMatcher(tolerates=1)
-        verdicts = await agent.triage(
-            career_graph={}, jobs=self.listings(4), batch_size=4, concurrency=2
-        )
-        assert len(verdicts) == 4
+    async def test_cancelling_stops_the_batches_not_yet_started(self):
+        """A limited usage window is the reason Stop has to mean stop."""
+        agent = _FlakyMatcher(fail_on=set())
+        seen = 0
+
+        async def before_each() -> None:
+            nonlocal seen
+            seen += 1
+            if seen > 2:
+                raise RuntimeError("cancelled")
+
+        with pytest.raises(RuntimeError, match="cancelled"):
+            await agent.triage(
+                career_graph={},
+                jobs=self.listings(20),
+                batch_size=2,
+                concurrency=1,
+                before_each=before_each,
+            )
+        assert agent.calls == 2, f"{agent.calls} batches ran after cancellation"
 
     async def test_shape_comes_from_settings(self, monkeypatch):
         """The call with no arguments must follow the deployment's settings.
@@ -450,26 +460,24 @@ class _SilentLog:
         return None
 
 
-class _SplittingMatcher(MatcherAgent):
-    """Fails any batch larger than `tolerates`, the way a duration cap does.
+class _FlakyMatcher(MatcherAgent):
+    """Fails the Nth call, succeeds on the others.
 
     Answers from the ids in the prompt rather than a call counter, so a test
     can tell "every listing got a verdict" from "the right number of calls
     happened to be made".
     """
 
-    def __init__(self, tolerates: int) -> None:
+    def __init__(self, fail_on: set[int]) -> None:
         self.log = _SilentLog()
-        self.tolerates = tolerates
-        self.sizes: list[int] = []
+        self.fail_on = fail_on
+        self.calls = 0
 
     async def ask_json(self, prompt, schema, **kwargs):  # type: ignore[override]
+        self.calls += 1
+        if self.calls in self.fail_on:
+            raise SlowFailure("failed after 185s", elapsed_s=185.0)
         ids = re.findall(r'<listing id="([^"]+)">', prompt)
-        self.sizes.append(len(ids))
-        if len(ids) > self.tolerates:
-            raise CallTooLong(
-                f"cut off with {len(ids)} listings in flight", elapsed_s=183.0
-            )
         return {
             "triage": [{"id": job_id, "decision": "deep_look"} for job_id in ids],
             "notes": "",

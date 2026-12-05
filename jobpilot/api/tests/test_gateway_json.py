@@ -15,7 +15,7 @@ import pytest
 
 from jobpilot import gateway as gateway_module
 from jobpilot.config import get_settings
-from jobpilot.gateway import CallTooLong, Gateway, _retryable
+from jobpilot.gateway import Gateway, SlowFailure, _retryable
 from jobpilot.gateway.base import GatewayError, LLMRequest, Msg, extract_json
 
 
@@ -152,18 +152,17 @@ class TestRetryable:
         assert not _retryable("model returned invalid json for the schema")
 
 
-class TestCutoffClassification:
+class TestSlowFailureClassification:
     """A failure's age decides whether trying again can possibly help.
 
-    The CLI emits the same "401; Authentication error · This may be a
-    temporary network issue, please try again" for two unrelated events: a
-    genuine blip on the hop to the API, and a request that something
-    downstream cut off mid-flight. The text is identical; only the clock
-    tells them apart.
+    The CLI answers with "401; Authentication error · This may be a temporary
+    network issue, please try again" for anything from a real blip to a
+    credential that has stopped working — and when it is the latter it takes
+    about 185s to say so, having retried internally first.
 
-    Measured: the dev sandbox's proxy severs every request at 183s, streaming
-    or not. Azure Container Apps ingress defaults to 240s. Three retries of a
-    call that cannot finish turned a 3-minute failure into a 9-minute one.
+    The text invites a retry and the duration is the reason to decline. Taking
+    the invitation literally turned a 3-minute failure into a 9-minute one and
+    killed a run that had already fetched 2,512 live listings.
     """
 
     @staticmethod
@@ -187,17 +186,17 @@ class TestCutoffClassification:
         gateway._record = _noop  # type: ignore[method-assign]
         return gateway
 
-    async def test_a_late_failure_is_not_retried(self, monkeypatch):
+    async def test_a_slow_failure_is_not_retried(self, monkeypatch):
         attempts: list[int] = []
         gateway = self._gateway(0.0, attempts)
         monkeypatch.setattr(gateway_module.time, "monotonic", _clock([0.0, 183.0]))
 
-        with pytest.raises(CallTooLong) as caught:
+        with pytest.raises(SlowFailure) as caught:
             await gateway.complete(_request())
 
-        assert attempts == [1], "a call that ran out of time was asked again"
+        assert attempts == [1], "a slow failure was asked again"
         assert caught.value.elapsed_s == pytest.approx(183.0)
-        assert "send less work per call" in str(caught.value)
+        assert "is not transient" in str(caught.value)
 
     async def test_a_prompt_failure_is_still_retried(self, monkeypatch):
         """The same text, arriving fast, is the transient blip it claims to be."""
@@ -212,7 +211,7 @@ class TestCutoffClassification:
             await gateway.complete(_request())
 
         assert len(attempts) == 3, "a transient failure should use all attempts"
-        assert not isinstance(caught.value, CallTooLong)
+        assert not isinstance(caught.value, SlowFailure)
 
     async def test_the_threshold_is_configurable(self, monkeypatch):
         attempts: list[int] = []
@@ -221,7 +220,7 @@ class TestCutoffClassification:
         get_settings.cache_clear()
         monkeypatch.setattr(gateway_module.time, "monotonic", _clock([0.0, 11.0]))
         try:
-            with pytest.raises(CallTooLong):
+            with pytest.raises(SlowFailure):
                 await gateway.complete(_request())
             assert attempts == [1]
         finally:

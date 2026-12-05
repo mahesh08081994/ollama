@@ -23,7 +23,7 @@ from . import budget
 from .base import (
     Backend,
     BudgetExceeded,
-    CallTooLong,
+    SlowFailure,
     GatewayError,
     LLMRequest,
     LLMResult,
@@ -83,18 +83,18 @@ class Gateway:
                     result = await self.backend.complete(req)
                 except GatewayError as exc:
                     elapsed = time.monotonic() - started
-                    # A failure this late was cut off in flight. The CLI
-                    # labels it an authentication error and advises trying
-                    # again, which is wrong twice over: the token is fine,
-                    # and the identical call will die at the identical second.
-                    # Three attempts turned a 3-minute failure into a
-                    # 9-minute one before this check existed.
+                    # A failure that took minutes is not the "temporary
+                    # network issue" its own message claims to be, whatever
+                    # the cause. Retrying it identically just spends the time
+                    # again: three attempts turned a 3-minute failure into a
+                    # 9-minute one, and killed a run that had already fetched
+                    # 2,512 live listings.
                     if elapsed >= cutoff_after and not isinstance(exc, Refused):
-                        last_error = CallTooLong(
-                            f"Claude call for agent={req.agent} was cut off after "
-                            f"{elapsed:.0f}s without answering. Something between "
-                            f"this service and the model caps request duration; "
-                            f"send less work per call. Underlying report: {exc}",
+                        last_error = SlowFailure(
+                            f"Claude call for agent={req.agent} failed after "
+                            f"{elapsed:.0f}s. Not retried: a failure this slow "
+                            f"is not transient, and asking again would spend "
+                            f"the same time for the same answer. Reported: {exc}",
                             elapsed_s=elapsed,
                         )
                         await self._record(
@@ -340,7 +340,7 @@ def reset_gateway() -> None:
 
 __all__ = [
     "BudgetExceeded",
-    "CallTooLong",
+    "SlowFailure",
     "Gateway",
     "GatewayError",
     "LLMRequest",
