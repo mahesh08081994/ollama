@@ -128,7 +128,11 @@ class Settings:
     # requeued, so a container restart never strands a run as "running".
     run_lease_seconds: int = 900
 
-    cors_origins: list[str] = field(default_factory=lambda: ["http://localhost:3000"])
+    # Both spellings of the dev host: a browser at 127.0.0.1 is a different
+    # origin from one at localhost, and the page just comes up empty.
+    cors_origins: list[str] = field(
+        default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"]
+    )
 
     # Job sources are opt-in by name; see agents/sources.py for the registry.
     enabled_sources: list[str] = field(default_factory=list)
@@ -210,7 +214,9 @@ def get_settings() -> Settings:
         worker_poll_interval_s=float(_env("WORKER_POLL_INTERVAL_S", "1.0")),
         worker_concurrency=_env_int("WORKER_CONCURRENCY", 2),
         run_lease_seconds=_env_int("RUN_LEASE_SECONDS", 900),
-        cors_origins=_env_list("CORS_ORIGINS", ["http://localhost:3000"]),
+        cors_origins=_env_list(
+            "CORS_ORIGINS", ["http://localhost:3000", "http://127.0.0.1:3000"]
+        ),
         enabled_sources=_env_list("ENABLED_SOURCES"),
         adzuna_app_id=_env("ADZUNA_APP_ID"),
         adzuna_app_key=_env("ADZUNA_APP_KEY"),
