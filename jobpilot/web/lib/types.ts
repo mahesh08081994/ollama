@@ -200,6 +200,17 @@ export interface Job {
   reasoning?: string | null;
   apply_recommended?: boolean | null;
   critic_adjustment?: number | null;
+  critic_notes?: string | null;
+  fit_score?: number | null;
+  red_flags?: string[] | null;
+  gaps?: string[] | null;
+  scored_at?: string | null;
+  first_seen_at?: string | null;
+  last_seen_at?: string | null;
+  /** Set when this job already has an application record, so the list can
+   *  say so rather than letting you queue a second one. */
+  application_id?: string | null;
+  application_status?: string | null;
 }
 
 /** A row in the versions list. The list carries only the headline numbers;
