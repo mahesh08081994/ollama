@@ -163,10 +163,17 @@ More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
 ## Tests
 
 ```bash
-cd api && pytest                 # 220 tests, no database needed
-JOBPILOT_TEST_DATABASE_URL=postgresql://... pytest    # all 230
+cd api && pytest                 # 274 tests, no database needed
+JOBPILOT_TEST_DATABASE_URL=postgresql://... pytest    # all 284
 ```
 
-They cover the deterministic half: ATS scoring, the prefilter, resume patching
-and its evidence rule, export parsing, JSON extraction, form-plan sanitising,
-row serialisation, and the run lifecycle against real Postgres.
+They cover the deterministic half: ATS scoring, the prefilter, duplicate
+collapsing, resume patching and its evidence rule, export parsing, JSON
+extraction and what is worth retrying, form-plan sanitising, which fields the
+page itself is blocking, source availability, row serialisation, and the run
+lifecycle against real Postgres.
+
+What tests cannot cover is whether the agents behave, so all three pipelines
+were run end to end against real Claude, real Postgres, a real headless
+browser and live job boards. The fixes that came out of those runs are in the
+git history, each commit saying what the run showed.

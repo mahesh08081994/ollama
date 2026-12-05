@@ -17,7 +17,7 @@ jobs:
       run:
         working-directory: jobpilot/api
 
-    # The ten database-backed tests need a real Postgres; the other 220 do
+    # The ten database-backed tests need a real Postgres; the other 274 do
     # not, and would pass without it.
     services:
       postgres:
@@ -70,6 +70,20 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
+
+  infra:
+    # The one check that cannot run in a dev container without downloading a
+    # compiler: Bicep resolves every module reference, parameter and output,
+    # which a structural read of the files cannot do. The Azure CLI is already
+    # on the GitHub runner.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Compile the templates
+        run: |
+          az bicep install
+          az bicep build --file jobpilot/infra/main.bicep --stdout > /dev/null
+          echo "main.bicep and every module it references compile"
 
   images:
     # Proves the Dockerfiles build. Nothing is pushed from CI; deployment is
