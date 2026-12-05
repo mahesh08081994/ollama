@@ -96,11 +96,14 @@ required is an opinion; the page's is a fact. The planner's interview-prep
 questions are shown but never block, because they are not fields on the page.
 
 **The same role is screened once.** A company that posts one job in five
-cities sends five listings. They stay five rows, because the city matters to
-you, but they are one description and one verdict: the deep screen sees one
-of them and the others are listed on it as "also in Munich, London". Two
-Claude calls per city for the same answer is the one thing this design cannot
-afford.
+cities sends five listings. All five are stored, because the city matters to
+you, but they are one description and one verdict: the deep screen sees one of
+them and the others are named on it as "also in Munich, London". Two Claude
+calls per city for the same answer is the one thing this design cannot afford.
+
+The consequence to know about: only the surviving row carries a score, so the
+default "screened only" view shows the role once. Untick it to see every city,
+unscored.
 
 ---
 
