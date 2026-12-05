@@ -93,6 +93,25 @@ Nothing is submitted without your explicit approval, and
 `APPLY_DRY_RUN_ONLY=true` (the default) stops even an approved application at
 the screenshot.
 
+**What this costs you, in practice.** A form whose "I certify that the
+information provided is accurate and complete" tick-box is *required* cannot
+be submitted by JobPilot at all. After filling it, JobPilot asks the page
+which fields it still refuses to accept and tells you exactly what is
+waiting:
+
+> The form will not submit until these are answered on the page: I certify
+> that the information provided is accurate and complete. (Please check this
+> box if you want to proceed.)
+
+The application then sits as `needs_input`, with the filled-in screenshot and
+both PDFs ready, and you finish it on the board yourself. The fill does not
+carry over to your browser — it happened in JobPilot's. Forms without a
+required attestation (plenty of Greenhouse and Lever boards) submit normally.
+
+Whether JobPilot should tick that box for you once you have read its exact
+wording and explicitly confirmed it in the approval gate is a decision for
+you, not for this code. Nothing here does it today.
+
 ---
 
 ## 4. "It should be so intelligent that applying means getting an interview"

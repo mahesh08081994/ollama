@@ -42,6 +42,11 @@ _RETRYABLE_HINTS = (
     "502",
     "503",
     "529",
+    # The CLI says this itself, and it means it: a 401 carrying this text is
+    # a blip on the way to the API, not a dead token. One of these ended a
+    # discovery run that had already fetched 2,512 listings.
+    "temporary network issue",
+    "please try again",
 )
 
 

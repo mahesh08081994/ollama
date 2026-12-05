@@ -10,6 +10,7 @@ cheap path is getting it right first time.
 from __future__ import annotations
 
 from jobpilot.gateway.base import extract_json
+from jobpilot.gateway import _retryable
 
 
 class TestCleanInput:
@@ -97,3 +98,31 @@ class TestFailureModes:
 
     def test_single_quotes_are_not_json(self):
         assert extract_json("{'a': 1}") is None
+
+
+class TestRetryable:
+    """What counts as worth trying again.
+
+    A 401 is normally final, but the CLI emits one with "this may be a
+    temporary network issue, please try again" when the hop to the API
+    fails. Treating that as fatal ended a discovery run that had already
+    fetched 2,512 listings and spent a profile call.
+    """
+
+    def test_the_clis_own_transient_401_is_retried(self):
+        assert _retryable(
+            "Claude CLI reported failure: 401; Authentication error · This may "
+            "be a temporary network issue, please try again"
+        )
+
+    def test_rate_limits_and_overload_are_retried(self):
+        assert _retryable("429 rate limit exceeded")
+        assert _retryable("Overloaded")
+        assert _retryable("upstream connect error 503")
+
+    def test_a_real_auth_failure_is_not_retried(self):
+        assert not _retryable("401 invalid api key")
+        assert not _retryable("403 forbidden: your account is suspended")
+
+    def test_a_schema_failure_is_not_retried(self):
+        assert not _retryable("model returned invalid json for the schema")

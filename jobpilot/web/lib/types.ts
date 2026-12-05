@@ -51,7 +51,9 @@ export interface Approval {
 export interface ApprovalPayload {
   kind?: string;
   suggestions?: Suggestion[];
-  jobs?: ApprovalJob[];
+  scored?: ScoredJob[];
+  counts?: Record<string, number>;
+  source_errors?: { source: string; error: string }[];
   applications?: PreparedApplication[];
   /** The resume's ATS report as it stands today. There is no "after" until
    *  the approved changes are applied. */
@@ -84,20 +86,40 @@ export interface Suggestion {
   problem?: string;
 }
 
-export interface ApprovalJob {
-  id: string;
+/** One screened role, exactly as the discover pipeline's deep screen writes
+ *  it into `payload.scored`. The recruiter simulator's assessment with the
+ *  critic's correction already folded in. */
+export interface ScoredJob {
+  job_id: string;
   title: string;
   company: string;
   location?: string;
   url?: string;
+  apply_url?: string;
+  ats_vendor?: string;
+  /** After the critic's adjustment. */
   interview_likelihood?: number;
+  interview_likelihood_before_critique?: number;
+  critic_adjustment?: number;
+  critic_notes?: string;
+  critic_overstated?: string[];
+  critic_missed_blockers?: string[];
+  fit_score?: number;
   verdict?: string;
   reasoning?: string;
-  critic_notes?: string;
   red_flags?: string[];
   gaps?: string[];
-  ats_vendor?: string;
-  route?: string;
+  differentiators?: string[];
+  tailoring_advice?: string[];
+  requirements?: {
+    requirement: string;
+    kind: "hard" | "soft";
+    status: "met" | "partially_met" | "not_met" | "unclear";
+    candidate_evidence?: string;
+  }[];
+  apply_recommended?: boolean;
+  /** Other cities the same role is open in, folded in before screening. */
+  also_posted_in?: string[];
 }
 
 /** One prepared application, exactly as the apply pipeline's `_record`

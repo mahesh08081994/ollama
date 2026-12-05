@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import type {
   Approval,
-  ApprovalJob,
+  ScoredJob,
   OpenQuestion,
   PreparedApplication,
   Suggestion,
@@ -31,7 +31,14 @@ export function ApprovalGate({
     () => items.filter((item) => item.selectable).map((item) => item.id),
     [items],
   );
-  const [selected, setSelected] = useState<Set<string>>(new Set(applicableIds));
+  const initialIds = useMemo(() => {
+    const anyFlagged = items.some((item) => item.preselected !== undefined);
+    if (!anyFlagged) return applicableIds;
+    return items
+      .filter((item) => item.selectable && item.preselected)
+      .map((item) => item.id);
+  }, [items, applicableIds]);
+  const [selected, setSelected] = useState<Set<string>>(new Set(initialIds));
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -176,6 +183,10 @@ export function ApprovalGate({
 interface GateItem {
   id: string;
   selectable: boolean;
+  /** Ticked when the gate opens. Defaults to every selectable item; a
+   *  shortlist of twenty screened roles sets it only on the recommended
+   *  ones, so approving does not mean applying to all twenty. */
+  preselected?: boolean;
   body: React.ReactNode;
 }
 
@@ -188,10 +199,13 @@ function itemsOf(approval: Approval): GateItem[] {
       body: <SuggestionDiff suggestion={suggestion} />,
     }));
   }
-  if (payload.jobs?.length) {
-    return payload.jobs.map((job) => ({
-      id: job.id,
+  if (payload.scored?.length) {
+    return payload.scored.map((job) => ({
+      id: job.job_id,
       selectable: true,
+      // Every screened role can be chosen; the ones the recruiter and the
+      // critic both back start ticked, so the common case is one click.
+      preselected: job.apply_recommended === true,
       body: <JobReview job={job} />,
     }));
   }
@@ -269,7 +283,10 @@ function SuggestionDiff({ suggestion }: { suggestion: Suggestion }) {
   );
 }
 
-function JobReview({ job }: { job: ApprovalJob }) {
+function JobReview({ job }: { job: ScoredJob }) {
+  const unmet = (job.requirements || []).filter(
+    (item) => item.kind === "hard" && item.status !== "met",
+  );
   return (
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-center gap-2">
@@ -277,21 +294,69 @@ function JobReview({ job }: { job: ApprovalJob }) {
         <span className="text-xs text-ink-soft">{job.company}</span>
         <Likelihood value={job.interview_likelihood} />
         {job.verdict && <Badge>{job.verdict}</Badge>}
-        {job.route && <Badge tone={job.route === "auto_form" ? "good" : "warn"}>{job.route}</Badge>}
+        {job.apply_recommended === false && <Badge tone="warn">not recommended</Badge>}
+        {job.ats_vendor && job.ats_vendor !== "unknown" && (
+          <Badge tone="good">{job.ats_vendor} form</Badge>
+        )}
       </div>
-      {job.location && <p className="text-xs text-ink-soft">{job.location}</p>}
+      <p className="text-xs text-ink-soft">
+        {job.location}
+        {job.also_posted_in && job.also_posted_in.length > 0 && (
+          <span className="opacity-70">
+            {" "}
+            · also in {job.also_posted_in.join(", ")}
+          </span>
+        )}
+      </p>
       {job.reasoning && <p className="text-xs leading-relaxed">{job.reasoning}</p>}
       {job.critic_notes && (
         <p className="rounded bg-accent-soft px-2 py-1 text-[11px] leading-relaxed text-ink-soft">
           <strong className="font-medium">Second opinion:</strong> {job.critic_notes}
         </p>
       )}
+      {typeof job.critic_adjustment === "number" && job.critic_adjustment !== 0 && (
+        <p className="text-[10px] text-ink-soft/70">
+          The critic moved this {job.critic_adjustment > 0 ? "up" : "down"} by{" "}
+          {Math.abs(Math.round(job.critic_adjustment))} points from{" "}
+          {Math.round(job.interview_likelihood_before_critique ?? 0)}%.
+        </p>
+      )}
+
       {job.red_flags && job.red_flags.length > 0 && (
         <ul className="list-inside list-disc text-[11px] text-bad">
           {job.red_flags.map((flag, index) => (
             <li key={index}>{flag}</li>
           ))}
         </ul>
+      )}
+
+      {unmet.length > 0 && (
+        <details className="text-[11px]">
+          <summary className="cursor-pointer text-ink-soft hover:text-accent">
+            {unmet.length} hard requirement(s) not fully met
+          </summary>
+          <ul className="mt-1 space-y-0.5 border-l border-line pl-3 text-ink-soft">
+            {unmet.map((item, index) => (
+              <li key={index}>
+                {item.requirement}{" "}
+                <span className="opacity-70">({item.status.replace(/_/g, " ")})</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+
+      {job.tailoring_advice && job.tailoring_advice.length > 0 && (
+        <details className="text-[11px]">
+          <summary className="cursor-pointer text-ink-soft hover:text-accent">
+            How to make this application stronger
+          </summary>
+          <ul className="mt-1 list-inside list-disc space-y-0.5 pl-1 text-ink-soft">
+            {job.tailoring_advice.map((item, index) => (
+              <li key={index}>{item}</li>
+            ))}
+          </ul>
+        </details>
       )}
       {job.url && (
         <a

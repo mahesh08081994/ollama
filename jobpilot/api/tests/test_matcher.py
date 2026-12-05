@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from jobpilot.pipelines import discover
 from jobpilot.agents.matcher import (
     PREFILTER_WEIGHTS,
     prefilter,
@@ -251,3 +252,83 @@ class TestRankForDeepScoring:
     def test_empty_input(self, prefs):
         kept, dropped = rank_for_deep_scoring([], prefs, limit=5)
         assert kept == [] and dropped == []
+
+
+class TestCollapseSameRole:
+    """One role in five cities is one opportunity and one description.
+
+    Screening each copy costs two Claude calls per city to reach the same
+    verdict. The rows stay — the candidate cares which city — but only one
+    goes to the recruiter simulator.
+    """
+
+    @staticmethod
+    def posting(
+        job_id: str, title: str, company: str, location: str,
+        vendor: str = "greenhouse", description: str = "a description",
+    ) -> dict[str, object]:
+        return {
+            "id": job_id, "title": title, "company": company,
+            "location": location, "ats_vendor": vendor,
+            "description": description,
+        }
+
+    def test_the_same_role_in_three_cities_is_screened_once(self):
+        kept, folded = discover._collapse_same_role([
+            self.posting("1", "Senior Solutions Engineer", "Databricks", "Amsterdam"),
+            self.posting("2", "Senior Solutions Engineer", "Databricks", "Munich"),
+            self.posting("3", "Senior Solutions Engineer", "Databricks", "London"),
+        ])
+        assert len(kept) == 1 and folded == 2
+        assert kept[0]["also_posted_in"] == ["Munich", "London"]
+        assert kept[0]["sibling_ids"] == ["2", "3"]
+
+    def test_different_titles_at_one_company_are_both_kept(self):
+        kept, folded = discover._collapse_same_role([
+            self.posting("1", "Senior Backend Engineer", "Stripe", "Bengaluru"),
+            self.posting("2", "Staff Backend Engineer", "Stripe", "Bengaluru"),
+        ])
+        assert len(kept) == 2 and folded == 0
+
+    def test_the_same_title_at_two_companies_is_two_roles(self):
+        kept, _ = discover._collapse_same_role([
+            self.posting("1", "Senior Backend Engineer", "Stripe", "Remote"),
+            self.posting("2", "Senior Backend Engineer", "Ramp", "Remote"),
+        ])
+        assert len(kept) == 2
+
+    def test_case_and_padding_do_not_split_a_role(self):
+        kept, folded = discover._collapse_same_role([
+            self.posting("1", "Senior Backend Engineer", "Stripe", "Remote"),
+            self.posting("2", "  senior backend ENGINEER ", " stripe ", "Dublin"),
+        ])
+        assert len(kept) == 1 and folded == 1
+
+    def test_an_applicable_posting_wins_over_an_unknown_board(self):
+        kept, _ = discover._collapse_same_role([
+            self.posting("1", "Backend Engineer", "Acme", "Remote", vendor="unknown",
+                         description="x" * 500),
+            self.posting("2", "Backend Engineer", "Acme", "Dublin", vendor="lever"),
+        ])
+        # The Lever posting has a form that can be filled in, which beats a
+        # longer description nobody can apply through.
+        assert kept[0]["id"] == "2"
+        assert "Remote" in kept[0]["also_posted_in"]
+
+    def test_the_fuller_description_wins_within_the_same_vendor(self):
+        kept, _ = discover._collapse_same_role([
+            self.posting("1", "Backend Engineer", "Acme", "Remote", description="short"),
+            self.posting("2", "Backend Engineer", "Acme", "Dublin", description="x" * 400),
+        ])
+        assert kept[0]["id"] == "2"
+
+    def test_the_order_of_the_shortlist_is_kept(self):
+        kept, _ = discover._collapse_same_role([
+            self.posting("1", "A", "One", "Remote"),
+            self.posting("2", "B", "Two", "Remote"),
+            self.posting("3", "A", "One", "Dublin"),
+        ])
+        assert [job["title"] for job in kept] == ["A", "B"]
+
+    def test_nothing_to_collapse(self):
+        assert discover._collapse_same_role([]) == ([], 0)

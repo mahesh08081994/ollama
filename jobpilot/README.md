@@ -61,6 +61,36 @@ NEXT_PUBLIC_API_BASE=http://localhost:8000/api npm run dev
 The schema is applied on API startup and every statement is idempotent, so
 there is no migration step to remember.
 
+### Choosing which boards to search
+
+`COMPANY_BOARDS` is the highest-signal setting in the whole app, because a
+company board is where an application can actually be submitted. Each entry
+is `<vendor>:<slug>`:
+
+```
+COMPANY_BOARDS=greenhouse:stripe,greenhouse:databricks,ashby:ramp,smartrecruiters:Visa,lever:gopuff,workable:hotjar
+```
+
+The slug is the board's own name, which is often *not* the company's name —
+there is no way to guess it. Open the company's careers page and read it out
+of the URL: `boards.greenhouse.io/<slug>`, `jobs.lever.co/<slug>`,
+`jobs.ashbyhq.com/<slug>`, `apply.workable.com/<slug>`. A wrong slug is a 404
+and nothing more: a bad or rate-limited source is reported against its own
+name and the other nine carry on. From a real run of the list above:
+
+```
+greenhouse: 1597 listing(s)      jobicy: 50 listing(s)
+arbeitnow:   600 listing(s)      himalayas: 20 listing(s)
+ashby:       185 listing(s)      workable: 0 listing(s)
+remotive:     60 listing(s)      smartrecruiters: 0 listing(s)
+lever: HTTP 404 (bad slug)       themuse: HTTP 404
+```
+
+The aggregators (`remotive`, `arbeitnow`, `himalayas`, `jobicy`) need no slugs
+and no keys. The Muse now refuses this client, and Workable rate-limits by IP,
+so treat those two as best-effort. `ENABLED_SOURCES` narrows the list;
+unset, everything in the registry runs.
+
 ---
 
 ## Deploying to Azure

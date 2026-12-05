@@ -157,6 +157,17 @@ async def run(ctx: RunContext) -> dict[str, Any]:
             deep.append(job)
         elif decision == "maybe" and len(deep) < DEEP_SCREEN_LIMIT:
             deep.append(job)
+    # One role posted in five cities is five rows — correct, because location
+    # matters to the candidate — but it is one opportunity and one description.
+    # Screening each copy would spend two Claude calls per city to reach the
+    # same verdict, which is the one thing this design cannot afford.
+    deep, collapsed = _collapse_same_role(deep)
+    if collapsed:
+        await ctx.log.info(
+            f"Folded {collapsed} duplicate posting(s) of a role already on the "
+            "list — same company, same title, different city. Each is screened "
+            "once; the other locations are listed on it."
+        )
     deep = deep[: int(ctx.params.get("deep_limit") or DEEP_SCREEN_LIMIT)]
 
     await ctx.checkpoint(triage=json_safe(triage))
@@ -316,6 +327,47 @@ async def _upsert_jobs(user_id: str, jobs: list[RawJob]) -> list[dict[str, Any]]
     return rows
 
 
+def _collapse_same_role(jobs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """Keep one posting per (company, title); list the rest as other locations.
+
+    The survivor is the one worth applying through: a known ATS vendor first
+    (its form can be automated), then the fullest description.
+    """
+    chosen: dict[tuple[str, str], dict[str, Any]] = {}
+    order: list[tuple[str, str]] = []
+    folded = 0
+
+    for job in jobs:
+        key = (
+            (job.get("company") or "").strip().casefold(),
+            (job.get("title") or "").strip().casefold(),
+        )
+        incumbent = chosen.get(key)
+        if incumbent is None:
+            chosen[key] = {**job, "also_posted_in": [], "sibling_ids": []}
+            order.append(key)
+            continue
+
+        folded += 1
+        winner, loser = incumbent, job
+        if _apply_rank(job) > _apply_rank(incumbent):
+            winner = {**job, "also_posted_in": incumbent["also_posted_in"],
+                      "sibling_ids": incumbent["sibling_ids"]}
+            loser = incumbent
+        location = (loser.get("location") or "").strip()
+        if location and location not in winner["also_posted_in"]:
+            winner["also_posted_in"].append(location)
+        winner["sibling_ids"].append(str(loser.get("id")))
+        chosen[key] = winner
+
+    return [chosen[key] for key in order], folded
+
+
+def _apply_rank(job: dict[str, Any]) -> tuple[bool, int]:
+    vendor = (job.get("ats_vendor") or "unknown").lower()
+    return (vendor != "unknown", len(job.get("description") or ""))
+
+
 async def _deep_screen(
     ctx: RunContext,
     graph: dict[str, Any],
@@ -383,6 +435,9 @@ async def _deep_screen(
                 "url": job["url"],
                 "apply_url": job.get("apply_url") or job["url"],
                 "ats_vendor": job.get("ats_vendor") or "unknown",
+                # Other cities the same role is open in, folded in before
+                # screening. Worth showing: the candidate may want Dublin.
+                "also_posted_in": job.get("also_posted_in") or [],
             }
 
     for outcome in await asyncio.gather(*(screen_one(job) for job in jobs)):
