@@ -124,11 +124,26 @@ CREATE TABLE IF NOT EXISTS job_scores (
     reasoning   TEXT NOT NULL DEFAULT '',
     critic_notes TEXT NOT NULL DEFAULT '',
     critic_adjustment REAL NOT NULL DEFAULT 0,
+    -- The recruiter's recommendation, as the critic left it. The apply
+    -- pipeline reads this, so it has to be stored and not recomputed.
+    apply_recommended BOOLEAN NOT NULL DEFAULT FALSE,
+    -- The whole merged assessment: differentiators, tailoring advice, the
+    -- per-requirement verdicts. Nothing an agent paid tokens to produce is
+    -- thrown away, and the chat can quote it back.
+    assessment  JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (job_id, run_id)
 );
+ALTER TABLE job_scores
+    ADD COLUMN IF NOT EXISTS apply_recommended BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE job_scores
+    ADD COLUMN IF NOT EXISTS assessment JSONB NOT NULL DEFAULT '{}'::jsonb;
 CREATE INDEX IF NOT EXISTS job_scores_user_idx
     ON job_scores(user_id, interview_likelihood DESC NULLS LAST);
+-- The apply pipeline's working set: what the agents actually recommend.
+CREATE INDEX IF NOT EXISTS job_scores_recommended_idx
+    ON job_scores(user_id, apply_recommended)
+    WHERE apply_recommended;
 
 -- One row per Start click.
 CREATE TABLE IF NOT EXISTS runs (

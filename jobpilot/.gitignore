@@ -1,18 +1,15 @@
+# Local state
+.env
+.data/
+*.log
+
+# Python
 __pycache__/
 *.py[cod]
 .venv/
 venv/
-.env
-.env.local
-node_modules/
-.next/
-out/
-dist/
-build/
-*.egg-info/
 .pytest_cache/
-.mypy_cache/
 .ruff_cache/
-data/
-*.log
-.DS_Store
+
+# Node
+node_modules/

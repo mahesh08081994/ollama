@@ -130,6 +130,7 @@ async def list_jobs(
                j.salary_currency, j.posted_at, j.first_seen_at, j.last_seen_at,
                s.interview_likelihood, s.fit_score, s.verdict, s.gaps,
                s.red_flags, s.reasoning, s.critic_notes, s.critic_adjustment,
+               s.apply_recommended, s.assessment,
                s.created_at AS scored_at,
                a.id AS application_id, a.status AS application_status
         FROM jobs j
@@ -163,7 +164,8 @@ async def get_job(job_id: str, user_id: UserId) -> dict[str, Any]:
     scores = await db.fetch(
         """
         SELECT interview_likelihood, fit_score, verdict, must_haves, gaps,
-               red_flags, reasoning, critic_notes, critic_adjustment, created_at
+               red_flags, reasoning, critic_notes, critic_adjustment,
+               apply_recommended, assessment, created_at
         FROM job_scores WHERE job_id = $1 ORDER BY created_at DESC LIMIT 5
         """,
         job_id,

@@ -12,7 +12,9 @@ import base64
 import binascii
 import json
 import logging
+from decimal import Decimal
 from typing import Annotated, Any
+from uuid import UUID
 
 from fastapi import Depends, Header, HTTPException, status
 
@@ -109,13 +111,26 @@ async def owned_row(
 
 
 def stringify(row: dict[str, Any]) -> dict[str, Any]:
-    """UUIDs and datetimes to strings, so FastAPI can serialise them."""
+    """Make a database row JSON-safe.
+
+    UUIDs and datetimes become strings. Decimals become floats: a NUMERIC
+    column (salary, score) arrives as Decimal, and FastAPI serialises that as
+    a *string* — "4.20E+6" rather than 4200000 — which no client can use
+    without parsing scientific notation back out. Salaries do not need
+    arbitrary precision, so a float is both correct and usable.
+    """
     out: dict[str, Any] = {}
     for key, value in row.items():
-        if hasattr(value, "isoformat"):
+        if isinstance(value, Decimal):
+            out[key] = float(value)
+        elif hasattr(value, "isoformat"):
             out[key] = value.isoformat()
-        elif hasattr(value, "hex") and type(value).__name__ == "UUID":
+        elif isinstance(value, UUID):
             out[key] = str(value)
+        elif isinstance(value, list):
+            out[key] = [
+                float(item) if isinstance(item, Decimal) else item for item in value
+            ]
         else:
             out[key] = value
     return out

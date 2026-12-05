@@ -1,0 +1,56 @@
+# The agent worker. Scales to zero between runs, so a cold start is normal and
+# the image carries everything a run needs: Chromium for form inspection and
+# PDF rendering, and optionally the Claude Code CLI for subscription mode.
+FROM python:3.13-slim AS base
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers
+
+WORKDIR /app
+
+FROM base AS builder
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends build-essential \
+ && rm -rf /var/lib/apt/lists/*
+COPY requirements-worker.txt ./
+RUN python -m venv /opt/venv \
+ && /opt/venv/bin/pip install --upgrade pip \
+ && /opt/venv/bin/pip install -r requirements-worker.txt
+
+FROM base AS runtime
+COPY --from=builder /opt/venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+# Chromium plus its system libraries. `--with-deps` installs the fonts and
+# shared objects a headless browser needs; without them the first render fails
+# at runtime rather than at build time, which is a miserable way to find out.
+RUN playwright install --with-deps chromium \
+ && rm -rf /var/lib/apt/lists/*
+
+# Claude Code CLI, for CLAUDE_MODE=cli (the Claude Pro subscription path).
+# Node is only here for that; an API-key deployment never touches it.
+ARG INSTALL_CLAUDE_CLI=true
+RUN if [ "$INSTALL_CLAUDE_CLI" = "true" ]; then \
+      apt-get update \
+   && apt-get install -y --no-install-recommends curl ca-certificates gnupg \
+   && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
+   && apt-get install -y --no-install-recommends nodejs \
+   && npm install -g @anthropic-ai/claude-code \
+   && npm cache clean --force \
+   && apt-get purge -y gnupg && apt-get autoremove -y \
+   && rm -rf /var/lib/apt/lists/*; \
+    fi
+
+RUN useradd --create-home --uid 10001 jobpilot \
+ && mkdir -p /home/jobpilot/.claude /tmp/jobpilot \
+ && chown -R jobpilot:jobpilot /home/jobpilot /tmp/jobpilot
+COPY --chown=jobpilot:jobpilot jobpilot ./jobpilot
+USER jobpilot
+
+ENV HOME=/home/jobpilot \
+    CLAUDE_CLI_WORKDIR=/tmp/jobpilot
+
+CMD ["python", "-m", "jobpilot.worker"]

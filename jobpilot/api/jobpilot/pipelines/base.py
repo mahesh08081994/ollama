@@ -13,7 +13,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
-from .. import db, queue
+from .. import db, events, queue
 from ..events import RunLogger
 from ..gateway import Gateway, get_gateway
 from ..models import Preferences, ResumeContent
@@ -265,8 +265,74 @@ async def request_cancel(run_id: str) -> None:
     )
 
 
+# How long a run may sit in a working state with no queue entry before we
+# call it abandoned. Only wide enough to cover the gap between inserting the
+# run and enqueueing its first task.
+ABANDONED_GRACE_SECONDS = 120
+
+
+async def reap_abandoned_runs(user_id: str, pipeline: str) -> int:
+    """Finish runs whose worker went away.
+
+    A run only moves out of `running` or `cancelling` because a worker moves
+    it. If the worker dies — crashed, evicted, scaled to zero mid-task — the
+    run keeps those states for ever, `active_run` keeps reporting it, and the
+    section's Start button never comes back. Pressing Stop with no worker
+    running would brick that section permanently.
+
+    The queue is the authority on whether anyone owns a run: a live worker
+    holds a lease and heartbeats it. So a working run with no pending task
+    and no unexpired lease has nobody behind it, and saying so is more honest
+    than showing a progress bar that will never move.
+    """
+    rows = await db.fetch(
+        """
+        UPDATE runs r
+        SET status = CASE WHEN r.status = 'cancelling' THEN 'cancelled'
+                          ELSE 'failed' END,
+            error = CASE
+                WHEN r.status = 'cancelling' THEN r.error
+                ELSE 'The worker stopped before this run finished. Nothing was '
+                     'left half-applied — every change waits for your approval '
+                     'first — so it is safe to start it again.'
+            END,
+            finished_at = now()
+        WHERE r.user_id = $1
+          AND r.pipeline = $2
+          AND r.status IN ('queued', 'running', 'cancelling')
+          AND COALESCE(r.started_at, r.created_at)
+              < now() - make_interval(secs => $3)
+          AND NOT EXISTS (
+              SELECT 1 FROM tasks t
+              WHERE t.run_id = r.id
+                AND (
+                    t.status = 'pending'
+                    OR (t.status = 'leased' AND t.lease_until > now())
+                )
+          )
+        RETURNING r.id, r.status
+        """,
+        user_id,
+        pipeline,
+        float(ABANDONED_GRACE_SECONDS),
+    )
+    for row in rows:
+        log.warning("reaped abandoned run %s -> %s", row["id"], row["status"])
+        await events.emit(
+            str(row["id"]),
+            "The worker went away, so this run was closed. Starting it again is safe.",
+            level="warn",
+        )
+    return len(rows)
+
+
 async def active_run(user_id: str, pipeline: str) -> dict[str, Any] | None:
-    """One run per section at a time: a second Start returns the first."""
+    """One run per section at a time: a second Start returns the first.
+
+    Abandoned runs are swept first, so a dead worker cannot leave the section
+    stuck behind a Stop button that nothing will ever answer.
+    """
+    await reap_abandoned_runs(user_id, pipeline)
     row = await db.fetchrow(
         """
         SELECT id, status, phase, progress FROM runs

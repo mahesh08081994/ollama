@@ -1,0 +1,81 @@
+# Local development. Same code, same queue, same schema as the Azure
+# deployment — only the database and storage are local.
+#
+#   cp .env.example .env   # then fill in your Claude credential
+#   docker compose up --build
+#
+# API on :8000, web on :3000.
+
+name: jobpilot
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: jobpilot
+      POSTGRES_PASSWORD: jobpilot
+      POSTGRES_DB: jobpilot
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jobpilot -d jobpilot"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://jobpilot:jobpilot@db:5432/jobpilot
+      STORAGE_BACKEND: local
+      STORAGE_LOCAL_DIR: /data/files
+      REQUIRE_AUTH: "false"
+      CORS_ORIGINS: http://localhost:3000
+    ports:
+      - "8000:8000"
+    volumes:
+      - filedata:/data/files
+    depends_on:
+      db:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: ./api
+      dockerfile: Dockerfile.worker
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://jobpilot:jobpilot@db:5432/jobpilot
+      STORAGE_BACKEND: local
+      STORAGE_LOCAL_DIR: /data/files
+    volumes:
+      - filedata:/data/files
+      # Reuse the Claude Code credential from your machine instead of pasting
+      # a token into .env. Harmless if the directory does not exist.
+      - ${HOME}/.claude:/home/jobpilot/.claude:ro
+    # Browser work needs more than the default shared memory, or Chromium
+    # crashes partway through rendering a PDF.
+    shm_size: 1gb
+    depends_on:
+      db:
+        condition: service_healthy
+
+  web:
+    build:
+      context: ./web
+    environment:
+      # The browser talks to the API directly, so this is a public origin.
+      NEXT_PUBLIC_API_BASE: http://localhost:8000/api
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api
+
+volumes:
+  pgdata:
+  filedata:

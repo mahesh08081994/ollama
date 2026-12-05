@@ -1,0 +1,63 @@
+@import "tailwindcss";
+
+@theme {
+  --color-ink: oklch(0.21 0.02 260);
+  --color-ink-soft: oklch(0.48 0.015 260);
+  --color-surface: oklch(0.99 0.002 260);
+  --color-panel: oklch(1 0 0);
+  --color-line: oklch(0.91 0.005 260);
+  --color-accent: oklch(0.55 0.14 255);
+  --color-accent-soft: oklch(0.96 0.02 255);
+  --color-good: oklch(0.58 0.13 155);
+  --color-warn: oklch(0.70 0.15 75);
+  --color-bad: oklch(0.58 0.19 22);
+}
+
+@media (prefers-color-scheme: dark) {
+  @theme {
+    --color-ink: oklch(0.94 0.005 260);
+    --color-ink-soft: oklch(0.70 0.015 260);
+    --color-surface: oklch(0.17 0.012 260);
+    --color-panel: oklch(0.21 0.014 260);
+    --color-line: oklch(0.30 0.012 260);
+    --color-accent: oklch(0.72 0.12 255);
+    --color-accent-soft: oklch(0.28 0.04 255);
+    --color-good: oklch(0.72 0.13 155);
+    --color-warn: oklch(0.78 0.14 75);
+    --color-bad: oklch(0.68 0.17 22);
+  }
+}
+
+html,
+body {
+  background: var(--color-surface);
+  color: var(--color-ink);
+}
+
+body {
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-feature-settings: "cv05", "ss01";
+  -webkit-font-smoothing: antialiased;
+}
+
+/* The agent log reads as a terminal, because that is what it is. */
+.log-line {
+  font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+  font-size: 0.78rem;
+  line-height: 1.55;
+}
+
+@keyframes pulse-ring {
+  0% { box-shadow: 0 0 0 0 color-mix(in oklch, var(--color-accent) 45%, transparent); }
+  70% { box-shadow: 0 0 0 7px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+.running-dot {
+  animation: pulse-ring 1.8s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .running-dot { animation: none; }
+  * { transition-duration: 0.01ms !important; }
+}

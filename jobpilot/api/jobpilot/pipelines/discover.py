@@ -398,9 +398,9 @@ async def _store_scores(ctx: RunContext, scores: list[dict[str, Any]]) -> None:
             INSERT INTO job_scores (
                 user_id, job_id, run_id, interview_likelihood, fit_score,
                 verdict, must_haves, gaps, red_flags, reasoning, critic_notes,
-                critic_adjustment
+                critic_adjustment, apply_recommended, assessment
             )
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
             ON CONFLICT (job_id, run_id) DO UPDATE
             SET interview_likelihood = EXCLUDED.interview_likelihood,
                 fit_score = EXCLUDED.fit_score,
@@ -410,7 +410,9 @@ async def _store_scores(ctx: RunContext, scores: list[dict[str, Any]]) -> None:
                 red_flags = EXCLUDED.red_flags,
                 reasoning = EXCLUDED.reasoning,
                 critic_notes = EXCLUDED.critic_notes,
-                critic_adjustment = EXCLUDED.critic_adjustment
+                critic_adjustment = EXCLUDED.critic_adjustment,
+                apply_recommended = EXCLUDED.apply_recommended,
+                assessment = EXCLUDED.assessment
             """,
             ctx.user_id,
             row["job_id"],
@@ -424,6 +426,22 @@ async def _store_scores(ctx: RunContext, scores: list[dict[str, Any]]) -> None:
             row.get("reasoning", ""),
             row.get("critic_notes", ""),
             row.get("critic_adjustment") or 0,
+            bool(row.get("apply_recommended")),
+            # Keep the rest of what the screen produced — differentiators and
+            # tailoring advice are the parts the candidate can act on.
+            json_safe(
+                {
+                    key: row[key]
+                    for key in (
+                        "differentiators",
+                        "tailoring_advice",
+                        "interview_likelihood_before_critique",
+                        "critic_overstated",
+                        "critic_missed_blockers",
+                    )
+                    if key in row
+                }
+            ),
         )
 
 
