@@ -495,11 +495,17 @@ async def fetch_themuse(
     client: httpx.AsyncClient, settings: Settings, query: dict[str, Any]
 ) -> list[RawJob]:
     jobs: list[RawJob] = []
-    for page in (0, 1):
+    # Pages are 1-based. Page 0 is a 404, which read as "the source is down"
+    # rather than "the request was wrong".
+    for page in (1, 2):
         data = await _get_json(
             client,
             "https://www.themuse.com/api/public/jobs",
-            params={"page": page, "descending": "true"},
+            params={
+                "page": page,
+                "descending": "true",
+                "api_key": settings.themuse_api_key,
+            },
         )
         for item in data.get("results") or []:
             locations = ", ".join(loc.get("name", "") for loc in item.get("locations") or [])
@@ -699,7 +705,10 @@ REGISTRY: dict[str, Source] = {
         Source("arbeitnow", "Arbeitnow", fetch_arbeitnow),
         Source("himalayas", "Himalayas", fetch_himalayas),
         Source("jobicy", "Jobicy", fetch_jobicy),
-        Source("themuse", "The Muse", fetch_themuse),
+        Source("themuse", "The Muse", fetch_themuse,
+               requires=("themuse_api_key",),
+               notes="Needs a free key from themuse.com/developers/api/v2; "
+                     "an unkeyed client is refused with 403."),
         Source("adzuna", "Adzuna", fetch_adzuna,
                requires=("adzuna_app_id", "adzuna_app_key")),
         Source("jooble", "Jooble", fetch_jooble, requires=("jooble_api_key",)),
@@ -720,7 +729,6 @@ DEFAULT_SOURCES = (
     "arbeitnow",
     "himalayas",
     "jobicy",
-    "themuse",
 )
 
 

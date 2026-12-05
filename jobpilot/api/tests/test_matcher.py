@@ -7,10 +7,13 @@ hard gates have to be exactly right, and the score has to order sensibly.
 
 from __future__ import annotations
 
+import asyncio
+
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from jobpilot.agents.matcher import MatcherAgent
 from jobpilot.pipelines import discover
 from jobpilot.agents.matcher import (
     PREFILTER_WEIGHTS,
@@ -332,3 +335,88 @@ class TestCollapseSameRole:
 
     def test_nothing_to_collapse(self):
         assert discover._collapse_same_role([]) == ([], 0)
+
+
+class TestTriageConcurrency:
+    """Independent batches should not wait for each other.
+
+    Triage is the slowest call in the system — 25 listings in, a verdict for
+    each out. Run end to end, a 50-listing shortlist waited out two of them.
+    """
+
+    @staticmethod
+    def listings(count: int) -> list[dict[str, object]]:
+        return [
+            {"id": str(n), "title": f"Engineer {n}", "company": "Acme",
+             "location": "Remote", "description": "a role", "source": "greenhouse"}
+            for n in range(count)
+        ]
+
+    async def test_batches_overlap(self):
+        agent = _FakeMatcher()
+        await agent.triage(career_graph={}, jobs=self.listings(50), batch_size=25)
+        assert agent.calls == 2
+        assert agent.peak_in_flight == 2, (
+            f"batches ran {agent.peak_in_flight} at a time, expected 2"
+        )
+
+    async def test_concurrency_is_capped(self):
+        agent = _FakeMatcher()
+        await agent.triage(
+            career_graph={}, jobs=self.listings(100), batch_size=10, concurrency=3
+        )
+        assert agent.calls == 10
+        assert agent.peak_in_flight == 3
+
+    async def test_one_batch_does_not_wait_on_a_semaphore(self):
+        agent = _FakeMatcher()
+        await agent.triage(career_graph={}, jobs=self.listings(5), batch_size=25)
+        assert agent.calls == 1 and agent.peak_in_flight == 1
+
+    async def test_every_batch_contributes_its_verdicts(self):
+        agent = _FakeMatcher(verdicts_per_batch=10)
+        verdicts = await agent.triage(
+            career_graph={}, jobs=self.listings(30), batch_size=10
+        )
+        assert len(verdicts) == 30
+        assert verdicts["0"]["decision"] == "deep_look"
+        assert verdicts["29"]["decision"] == "deep_look"
+
+
+class _SilentLog:
+    async def info(self, *args, **kwargs) -> None:
+        return None
+
+    async def result(self, *args, **kwargs) -> None:
+        return None
+
+
+class _FakeMatcher(MatcherAgent):
+    """A MatcherAgent with the gateway replaced by a stopwatch.
+
+    Records how many calls were made and how many overlapped, which is the
+    only thing these tests are about.
+    """
+
+    def __init__(self, verdicts_per_batch: int = 0) -> None:
+        self.log = _SilentLog()
+        self.calls = 0
+        self.in_flight = 0
+        self.peak_in_flight = 0
+        self._verdicts_per_batch = verdicts_per_batch
+
+    async def ask_json(self, prompt, schema, **kwargs):  # type: ignore[override]
+        self.in_flight += 1
+        self.peak_in_flight = max(self.peak_in_flight, self.in_flight)
+        index = self.calls
+        self.calls += 1
+        await asyncio.sleep(0.02)
+        self.in_flight -= 1
+        start = index * self._verdicts_per_batch
+        return {
+            "triage": [
+                {"id": str(n), "decision": "deep_look"}
+                for n in range(start, start + self._verdicts_per_batch)
+            ],
+            "notes": "",
+        }

@@ -13,6 +13,8 @@ both stages reaches the Recruiter Simulator, which is the expensive agent.
 
 from __future__ import annotations
 
+import asyncio
+
 import math
 import re
 from dataclasses import dataclass, field
@@ -348,8 +350,14 @@ Return one entry per listing id you were given, and no others."""
         career_graph: dict[str, Any],
         jobs: list[dict[str, Any]],
         batch_size: int = 25,
+        concurrency: int = 2,
     ) -> dict[str, dict[str, Any]]:
-        """Returns {job_id: triage entry}. Batched to keep calls few."""
+        """Returns {job_id: triage entry}. Batched to keep calls few.
+
+        Batches are independent, so they run at the same time. Sequentially,
+        a 50-listing shortlist waited out two of the slowest calls in the
+        system end to end; the gateway's own cap still bounds the burst.
+        """
         verdicts: dict[str, dict[str, Any]] = {}
         if not jobs:
             return verdicts
@@ -358,18 +366,29 @@ Return one entry per listing id you were given, and no others."""
             "<candidate>\n" + _summarise_graph(career_graph) + "\n</candidate>"
         )
         batches = [jobs[i : i + batch_size] for i in range(0, len(jobs), batch_size)]
-        for index, batch in enumerate(batches, start=1):
-            await self.log.info(
-                f"Triaging batch {index}/{len(batches)} ({len(batch)} listings)"
+        semaphore = asyncio.Semaphore(max(1, concurrency))
+
+        async def triage_batch(index: int, batch: list[dict[str, Any]]) -> dict[str, Any]:
+            async with semaphore:
+                await self.log.info(
+                    f"Triaging batch {index}/{len(batches)} ({len(batch)} listings)"
+                )
+                listing_text = "\n\n".join(_summarise_job(job) for job in batch)
+                return await self.ask_json(
+                    "Triage these listings for the candidate.\n\n"
+                    f"<listings>\n{listing_text}\n</listings>",
+                    TRIAGE_SCHEMA,
+                    context=profile_context,
+                    max_tokens=8_000,
+                )
+
+        payloads = await asyncio.gather(
+            *(
+                triage_batch(index, batch)
+                for index, batch in enumerate(batches, start=1)
             )
-            listing_text = "\n\n".join(_summarise_job(job) for job in batch)
-            payload = await self.ask_json(
-                "Triage these listings for the candidate.\n\n"
-                f"<listings>\n{listing_text}\n</listings>",
-                TRIAGE_SCHEMA,
-                context=profile_context,
-                max_tokens=8_000,
-            )
+        )
+        for payload in payloads:
             for entry in payload.get("triage") or []:
                 job_id = str(entry.get("id") or "")
                 if job_id:

@@ -137,6 +137,8 @@ class Settings:
     jooble_api_key: str = ""
     usajobs_email: str = ""
     usajobs_api_key: str = ""
+    # The Muse used to answer without one; it now refuses an unkeyed client.
+    themuse_api_key: str = ""
     # Company job boards to scrape directly, as "<source>:<slug>" pairs,
     # e.g. "greenhouse:stripe,lever:netflix,ashby:ramp".
     company_boards: list[str] = field(default_factory=list)
@@ -215,6 +217,7 @@ def get_settings() -> Settings:
         jooble_api_key=_env("JOOBLE_API_KEY"),
         usajobs_email=_env("USAJOBS_EMAIL"),
         usajobs_api_key=_env("USAJOBS_API_KEY"),
+        themuse_api_key=_env("THEMUSE_API_KEY"),
         company_boards=_env_list("COMPANY_BOARDS"),
         http_user_agent=_env("HTTP_USER_AGENT", "JobPilot/1.0 (+automated job search assistant)"),
         http_timeout_s=float(_env("HTTP_TIMEOUT_S", "25.0")),

@@ -11,9 +11,12 @@ refusal has to hold for subdomains too, or it is not a refusal.
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
-from jobpilot.agents.sources import RawJob, dedupe
+from jobpilot.agents.sources import RawJob, active_sources, dedupe
+from jobpilot.config import get_settings
 from jobpilot.services.browser import ApplyBlocked, check_allowed, domain_of
 
 
@@ -160,3 +163,55 @@ class TestApplyBlocklist:
     def test_an_empty_url_is_refused(self):
         with pytest.raises(ApplyBlocked):
             check_allowed("")
+
+
+class TestSourceAvailability:
+    """A source that cannot work must be skipped with a reason, not tried.
+
+    The Muse answered without a key until it did not. Left in the default
+    list, it spent a failed request on every single discovery run and
+    reported it as an outage.
+    """
+
+    def test_the_muse_is_skipped_without_a_key(self):
+        settings = dataclasses.replace(
+            get_settings(), enabled_sources=["themuse"], themuse_api_key=""
+        )
+        runnable, skipped = active_sources(settings)
+        assert runnable == []
+        assert skipped == [("themuse", "missing config: themuse_api_key")]
+
+    def test_the_muse_runs_with_a_key(self):
+        settings = dataclasses.replace(
+            get_settings(), enabled_sources=["themuse"], themuse_api_key="a-key"
+        )
+        runnable, _ = active_sources(settings)
+        assert [source.name for source in runnable] == ["themuse"]
+
+    def test_the_default_list_needs_no_credentials(self):
+        settings = dataclasses.replace(
+            get_settings(),
+            enabled_sources=[],
+            company_boards=[],
+            themuse_api_key="",
+            adzuna_app_id="",
+            adzuna_app_key="",
+            jooble_api_key="",
+            usajobs_api_key="",
+            usajobs_email="",
+        )
+        runnable, skipped = active_sources(settings)
+        # Board-driven sources are skipped for want of a slug, never for want
+        # of a credential.
+        for name, reason in skipped:
+            assert "COMPANY_BOARDS" in reason, f"{name} needs a credential: {reason}"
+        assert {source.name for source in runnable} == {
+            "remotive", "arbeitnow", "himalayas", "jobicy"
+        }
+
+    def test_an_unknown_source_name_is_reported(self):
+        settings = dataclasses.replace(
+            get_settings(), enabled_sources=["nosuchboard"]
+        )
+        _, skipped = active_sources(settings)
+        assert skipped == [("nosuchboard", "unknown source")]
