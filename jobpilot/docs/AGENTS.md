@@ -88,6 +88,20 @@ page wins. Values are truncated to the field's own `maxlength`.
 specific role. It may not introduce a skill, and dates and employers must
 match the master resume exactly.
 
+**Whether a form can be submitted is the page's call.** After filling, the
+browser asks the page which required fields it still rejects — `:invalid`,
+with each field's own validation message — and that decides whether the
+application is ready or waiting on you. The form agent's own view of what is
+required is an opinion; the page's is a fact. The planner's interview-prep
+questions are shown but never block, because they are not fields on the page.
+
+**The same role is screened once.** A company that posts one job in five
+cities sends five listings. They stay five rows, because the city matters to
+you, but they are one description and one verdict: the deep screen sees one
+of them and the others are listed on it as "also in Munich, London". Two
+Claude calls per city for the same answer is the one thing this design cannot
+afford.
+
 ---
 
 ## What the history miner will not do
