@@ -134,6 +134,14 @@ class Settings:
         default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"]
     )
 
+    # Triage listings per Claude call, and how many of those calls overlap.
+    # Ten is a deliberate retreat from twenty-five: one call carrying
+    # twenty-five structured verdicts is the longest request this app makes,
+    # and the longest request is the one that gets cut off by a proxy, a
+    # gateway timeout or a token refresh. Smaller calls finish; concurrency
+    # keeps the wall time about the same.
+    triage_batch_size: int = 10
+    triage_concurrency: int = 3
     # Job sources are opt-in by name; see agents/sources.py for the registry.
     enabled_sources: list[str] = field(default_factory=list)
     adzuna_app_id: str = ""
@@ -217,6 +225,8 @@ def get_settings() -> Settings:
         cors_origins=_env_list(
             "CORS_ORIGINS", ["http://localhost:3000", "http://127.0.0.1:3000"]
         ),
+        triage_batch_size=_env_int("TRIAGE_BATCH_SIZE", 10),
+        triage_concurrency=_env_int("TRIAGE_CONCURRENCY", 3),
         enabled_sources=_env_list("ENABLED_SOURCES"),
         adzuna_app_id=_env("ADZUNA_APP_ID"),
         adzuna_app_key=_env("ADZUNA_APP_KEY"),

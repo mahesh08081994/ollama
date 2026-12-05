@@ -17,7 +17,7 @@ jobs:
       run:
         working-directory: jobpilot/api
 
-    # The ten database-backed tests need a real Postgres; the other 274 do
+    # The ten database-backed tests need a real Postgres; the other 275 do
     # not, and would pass without it.
     services:
       postgres:

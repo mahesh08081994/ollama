@@ -28,7 +28,8 @@ in rolling 5-hour windows. A discovery run that deep-screens fifty jobs will
 exhaust one. That is why the pipeline is a funnel:
 
 1. A deterministic Python prefilter — hard gates, then a weighted score. **Free.**
-2. One batched triage call for 25 listings at a time. **One call per batch.**
+2. One batched triage call for ten listings at a time, three calls in
+   flight. **One call per batch.**
 3. A deep screen plus a critic pass, for the top 20 only. **Two calls each.**
 
 and why the gateway holds a rolling token budget (`CLAUDE_BUDGET_*`) that

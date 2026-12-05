@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from jobpilot.agents.matcher import MatcherAgent
+from jobpilot.config import get_settings
 from jobpilot.pipelines import discover
 from jobpilot.agents.matcher import (
     PREFILTER_WEIGHTS,
@@ -381,6 +382,26 @@ class TestTriageConcurrency:
         assert len(verdicts) == 30
         assert verdicts["0"]["decision"] == "deep_look"
         assert verdicts["29"]["decision"] == "deep_look"
+
+    async def test_shape_comes_from_settings(self, monkeypatch):
+        """The call with no arguments must follow the deployment's settings.
+
+        This is the path discover.py takes. A 25-listing triage call ran for
+        three minutes against a live gateway and was cut off with a transient
+        401 every time; the fix was a smaller batch, which is worth nothing if
+        the pipeline ignores the setting and keeps its own default.
+        """
+        monkeypatch.setenv("TRIAGE_BATCH_SIZE", "5")
+        monkeypatch.setenv("TRIAGE_CONCURRENCY", "2")
+        get_settings.cache_clear()
+        try:
+            agent = _FakeMatcher(verdicts_per_batch=5)
+            verdicts = await agent.triage(career_graph={}, jobs=self.listings(20))
+            assert agent.calls == 4, "batch size did not come from settings"
+            assert agent.peak_in_flight == 2, "concurrency did not come from settings"
+            assert len(verdicts) == 20
+        finally:
+            get_settings.cache_clear()
 
 
 class _SilentLog:

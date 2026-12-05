@@ -17,7 +17,7 @@ the cached prefix so they cost nothing to repeat:
 | Agent | Effort | What it does |
 |---|---|---|
 | `profile` | high | Builds the career graph from the resume and chat history |
-| `matcher` | medium | Triages batches of 25 listings into deep_look / maybe / no |
+| `matcher` | medium | Triages batches of 10 listings into deep_look / maybe / no |
 | `recruiter_sim` | high | Screens one application against one job |
 | `critic` | high | Attacks the screen's optimism |
 | `resume_parser` | low | Transcribes an uploaded resume into the canonical shape |

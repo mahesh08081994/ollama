@@ -6,7 +6,7 @@ Stages, in cost order. Each one exists to make the next one cheaper:
   2. Scouts            no Claude. Fan out across the enabled sources.
   3. Dedupe + store    no Claude.
   4. Prefilter         no Claude. Thousands -> a few dozen.
-  5. Triage            one Claude call per 25 listings.
+  5. Triage            one Claude call per 10 listings, 3 at a time.
   6. Deep screen       two Claude calls per survivor (screen + critique).
   7. Approval gate     the user picks what to apply to.
 

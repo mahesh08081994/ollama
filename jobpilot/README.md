@@ -147,8 +147,12 @@ database and the run resumes from that record — not from anything held in
 memory, so closing the tab mid-decision loses nothing.
 
 **Cost control is the funnel.** Free deterministic prefilter, then one batched
-triage call per 25 listings, then two calls each for the top 20 only. The
-gateway holds a rolling token budget and refuses work it cannot finish.
+triage call per ten listings (three in flight at once), then two calls each
+for the top 20 only. The gateway holds a rolling token budget and refuses work
+it cannot finish. Ten is a retreat from twenty-five: fewer, larger calls are
+cheaper on paper, but a call carrying twenty-five structured verdicts runs for
+minutes, and long calls are the ones that get cut off mid-flight. Tune with
+`TRIAGE_BATCH_SIZE` and `TRIAGE_CONCURRENCY` if your network disagrees.
 
 **Two rules are enforced in code, not prompts.** A resume suggestion with no
 evidence is refused by `apply_suggestions()`. A form plan is checked against
@@ -163,8 +167,8 @@ More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
 ## Tests
 
 ```bash
-cd api && pytest                 # 274 tests, no database needed
-JOBPILOT_TEST_DATABASE_URL=postgresql://... pytest    # all 284
+cd api && pytest                 # 275 tests, no database needed
+JOBPILOT_TEST_DATABASE_URL=postgresql://... pytest    # all 285
 ```
 
 They cover the deterministic half: ATS scoring, the prefilter, duplicate

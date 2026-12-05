@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
+from ..config import get_settings
 from ..models import Preferences
 from .base import Agent, STR, arr, enum, obj
 
@@ -349,15 +350,27 @@ Return one entry per listing id you were given, and no others."""
         *,
         career_graph: dict[str, Any],
         jobs: list[dict[str, Any]],
-        batch_size: int = 25,
-        concurrency: int = 2,
+        batch_size: int | None = None,
+        concurrency: int | None = None,
     ) -> dict[str, dict[str, Any]]:
         """Returns {job_id: triage entry}. Batched to keep calls few.
 
         Batches are independent, so they run at the same time. Sequentially,
         a 50-listing shortlist waited out two of the slowest calls in the
         system end to end; the gateway's own cap still bounds the burst.
+
+        Two settings decide the shape, and they pull against each other.
+        Bigger batches mean fewer calls and less repeated context, which is
+        cheaper. But a call carrying twenty-five structured verdicts runs for
+        minutes, and a long call is the one that gets cut off — a proxy, a
+        gateway timeout, a credential refresh. Ten listings a call, three
+        calls at a time, is the compromise that finishes.
         """
+        settings = get_settings()
+        if batch_size is None:
+            batch_size = settings.triage_batch_size
+        if concurrency is None:
+            concurrency = settings.triage_concurrency
         verdicts: dict[str, dict[str, Any]] = {}
         if not jobs:
             return verdicts
