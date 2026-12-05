@@ -44,9 +44,11 @@ _RETRYABLE_HINTS = (
     "502",
     "503",
     "529",
-    # The CLI says this itself, and it means it: a 401 carrying this text is
-    # a blip on the way to the API, not a dead token. One of these ended a
-    # discovery run that had already fetched 2,512 listings.
+    # The CLI emits this for two unrelated events: a genuine blip on the hop
+    # to the API, and a request something downstream severed mid-flight. Only
+    # the clock tells them apart, so complete() checks elapsed time before it
+    # consults this list — see CallTooLong. Listing the phrase here is safe
+    # because a late failure never reaches the check.
     "temporary network issue",
     "please try again",
 )
