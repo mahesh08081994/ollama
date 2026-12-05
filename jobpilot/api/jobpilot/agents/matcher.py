@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterable
 
 from ..config import get_settings
+from ..gateway import CallTooLong
 from ..models import Preferences
 from .base import Agent, STR, arr, enum, obj
 
@@ -361,10 +362,15 @@ Return one entry per listing id you were given, and no others."""
 
         Two settings decide the shape, and they pull against each other.
         Bigger batches mean fewer calls and less repeated context, which is
-        cheaper. But a call carrying twenty-five structured verdicts runs for
-        minutes, and a long call is the one that gets cut off — a proxy, a
-        gateway timeout, a credential refresh. Ten listings a call, three
-        calls at a time, is the compromise that finishes.
+        cheaper. But a long call is the one that gets cut off by whatever sits
+        between this service and the model, so TRIAGE_BATCH_SIZE is a guess
+        about someone else's timeout.
+
+        Rather than rely on the guess being right, a batch that comes back
+        cut off is split in half and the halves are tried again, down to a
+        single listing. The ceiling gets discovered instead of configured:
+        set the batch too high and the first run pays a wasted call before
+        settling, which is the whole cost of being wrong.
         """
         settings = get_settings()
         if batch_size is None:
@@ -381,33 +387,66 @@ Return one entry per listing id you were given, and no others."""
         batches = [jobs[i : i + batch_size] for i in range(0, len(jobs), batch_size)]
         semaphore = asyncio.Semaphore(max(1, concurrency))
 
-        async def triage_batch(index: int, batch: list[dict[str, Any]]) -> dict[str, Any]:
-            async with semaphore:
-                await self.log.info(
-                    f"Triaging batch {index}/{len(batches)} ({len(batch)} listings)"
-                )
-                listing_text = "\n\n".join(_summarise_job(job) for job in batch)
-                return await self.ask_json(
-                    "Triage these listings for the candidate.\n\n"
-                    f"<listings>\n{listing_text}\n</listings>",
-                    TRIAGE_SCHEMA,
-                    context=profile_context,
-                    max_tokens=8_000,
-                )
+        async def ask_batch(batch: list[dict[str, Any]]) -> dict[str, Any]:
+            listing_text = "\n\n".join(_summarise_job(job) for job in batch)
+            return await self.ask_json(
+                "Triage these listings for the candidate.\n\n"
+                f"<listings>\n{listing_text}\n</listings>",
+                TRIAGE_SCHEMA,
+                context=profile_context,
+                max_tokens=8_000,
+            )
 
-        payloads = await asyncio.gather(
+        async def triage_batch(
+            label: str, batch: list[dict[str, Any]]
+        ) -> list[dict[str, Any]]:
+            """One batch, halving itself for as long as it gets cut off."""
+            async with semaphore:
+                await self.log.info(f"Triaging batch {label} ({len(batch)} listings)")
+                try:
+                    return [await ask_batch(batch)]
+                except CallTooLong as exc:
+                    if len(batch) <= 1:
+                        await self.log.warn(
+                            f"Batch {label} holds one listing and still could not "
+                            f"be triaged in {exc.elapsed_s:.0f}s — skipping "
+                            f"'{batch[0].get('title', 'this listing')}'. It stays "
+                            f"on the board unscored."
+                        )
+                        return []
+                    await self.log.warn(
+                        f"Batch {label} was cut off after {exc.elapsed_s:.0f}s. "
+                        f"Splitting {len(batch)} listings in two and retrying."
+                    )
+            # Outside the semaphore: the halves need slots of their own, and
+            # holding the parent's would deadlock a concurrency of one.
+            middle = len(batch) // 2
+            halves = await asyncio.gather(
+                triage_batch(f"{label}a", batch[:middle]),
+                triage_batch(f"{label}b", batch[middle:]),
+            )
+            return [payload for half in halves for payload in half]
+
+        gathered = await asyncio.gather(
             *(
-                triage_batch(index, batch)
+                triage_batch(f"{index}/{len(batches)}", batch)
                 for index, batch in enumerate(batches, start=1)
             )
         )
-        for payload in payloads:
+        for payload in (payload for group in gathered for payload in group):
             for entry in payload.get("triage") or []:
                 job_id = str(entry.get("id") or "")
                 if job_id:
                     verdicts[job_id] = entry
             if payload.get("notes"):
                 await self.log.info(payload["notes"])
+
+        missing = len(jobs) - len(verdicts)
+        if missing > 0:
+            await self.log.warn(
+                f"{missing} listing(s) could not be triaged and were left "
+                f"unscored rather than guessed at."
+            )
 
         keep = sum(1 for v in verdicts.values() if v.get("decision") == "deep_look")
         maybe = sum(1 for v in verdicts.values() if v.get("decision") == "maybe")

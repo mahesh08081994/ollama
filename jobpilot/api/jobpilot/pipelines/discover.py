@@ -180,6 +180,26 @@ async def run(ctx: RunContext) -> dict[str, Any]:
     await ctx.phase(f"Screening {len(deep)} roles in depth", 0.6)
     scores = await _deep_screen(ctx, graph, deep, resume_text, prefs)
 
+    if not scores:
+        # Every screen failed. _deep_screen swallows per-job errors so that
+        # one bad listing cannot sink a run, which is right — but when none
+        # survive, there is nothing to approve, and an empty approval gate
+        # asking the candidate to "pick the ones to apply to" is worse than
+        # saying plainly that the screening stage could not run.
+        await ctx.phase("Screening could not complete", 1.0)
+        await ctx.log.warn(
+            f"{len(deep)} role(s) reached the screening stage and none could "
+            "be scored. The listings are saved, so a new run will reuse them "
+            "without re-fetching; the earlier warnings say what failed."
+        )
+        return {
+            "fetched": len(raw_jobs),
+            "stored": len(stored),
+            "prefiltered": len(kept),
+            "reached_screening": len(deep),
+            "screened": 0,
+        }
+
     # --- 7. approval gate --------------------------------------------------
     scores.sort(key=lambda row: row["interview_likelihood"], reverse=True)
     await _store_scores(ctx, scores)

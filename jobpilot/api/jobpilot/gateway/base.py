@@ -90,6 +90,26 @@ class BudgetExceeded(GatewayError):
     """The rolling token budget for the current window is spent."""
 
 
+class CallTooLong(GatewayError):
+    """The call was cut off in flight, rather than answered or refused.
+
+    Something between us and the model has a ceiling on how long one request
+    may take: a proxy, a load balancer, an ingress idle timeout. Measured in
+    the dev sandbox it is 183 seconds, and it applies to streaming and
+    non-streaming requests alike, so keeping the connection busy does not
+    help. Azure Container Apps' own ingress defaults to 240.
+
+    The distinction matters because the remedy is the opposite of a retry.
+    A rate limit or a 503 clears on its own, so asking again works. A call
+    that ran out of time will run out of time again, identically, for as long
+    as the work inside it stays the same size. The caller has to send less.
+    """
+
+    def __init__(self, message: str, *, elapsed_s: float) -> None:
+        super().__init__(message)
+        self.elapsed_s = elapsed_s
+
+
 class Refused(GatewayError):
     """Claude declined the request on safety grounds."""
 

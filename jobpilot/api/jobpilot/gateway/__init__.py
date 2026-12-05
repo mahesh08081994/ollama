@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any, AsyncIterator
 
 from ..config import effort_for, get_settings, model_for
@@ -22,6 +23,7 @@ from . import budget
 from .base import (
     Backend,
     BudgetExceeded,
+    CallTooLong,
     GatewayError,
     LLMRequest,
     LLMResult,
@@ -70,12 +72,33 @@ class Gateway:
     ) -> LLMResult:
         await self._guard_budget(req)
 
+        cutoff_after = get_settings().gateway.cutoff_after_s
         last_error: Exception | None = None
         for attempt in range(1, attempts + 1):
             async with budget.semaphore():
+                started = time.monotonic()
                 try:
                     result = await self.backend.complete(req)
                 except GatewayError as exc:
+                    elapsed = time.monotonic() - started
+                    # A failure this late was cut off in flight. The CLI
+                    # labels it an authentication error and advises trying
+                    # again, which is wrong twice over: the token is fine,
+                    # and the identical call will die at the identical second.
+                    # Three attempts turned a 3-minute failure into a
+                    # 9-minute one before this check existed.
+                    if elapsed >= cutoff_after and not isinstance(exc, Refused):
+                        last_error = CallTooLong(
+                            f"Claude call for agent={req.agent} was cut off after "
+                            f"{elapsed:.0f}s without answering. Something between "
+                            f"this service and the model caps request duration; "
+                            f"send less work per call. Underlying report: {exc}",
+                            elapsed_s=elapsed,
+                        )
+                        await self._record(
+                            req, None, user_id, run_id, ok=False, detail=str(last_error)
+                        )
+                        break
                     last_error = exc
                     await self._record(req, None, user_id, run_id, ok=False, detail=str(exc))
                     if attempt >= attempts or not _retryable(str(exc)):
@@ -315,6 +338,7 @@ def reset_gateway() -> None:
 
 __all__ = [
     "BudgetExceeded",
+    "CallTooLong",
     "Gateway",
     "GatewayError",
     "LLMRequest",

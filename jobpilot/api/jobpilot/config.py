@@ -57,6 +57,14 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _env_float(name: str, default: float) -> float:
+    raw = _env(name)
+    try:
+        return float(raw) if raw else default
+    except ValueError:
+        return default
+
+
 def _env_list(name: str, default: list[str] | None = None) -> list[str]:
     raw = _env(name)
     if not raw:
@@ -92,6 +100,12 @@ class GatewaySettings:
     max_tokens: int = 16_000
     max_tokens_streaming: int = 64_000
     request_timeout_s: float = 600.0
+    # A failure that arrives this late was cut off in flight, not answered.
+    # Retrying it is pointless — see gateway.base.CallTooLong. Measured
+    # ceilings: 183s through the dev sandbox's proxy, 240s on Azure
+    # Container Apps ingress by default. 120 sits below both, and no
+    # healthy call in this app has ever taken that long.
+    cutoff_after_s: float = 120.0
 
     # --- api mode ---
     api_key: str = ""
@@ -200,6 +214,7 @@ def get_settings() -> Settings:
         budget_tokens_per_window=_env_int("CLAUDE_BUDGET_TOKENS_PER_WINDOW", 2_000_000),
         max_tokens=_env_int("CLAUDE_MAX_TOKENS", 16_000),
         max_tokens_streaming=_env_int("CLAUDE_MAX_TOKENS_STREAMING", 64_000),
+        cutoff_after_s=_env_float("CLAUDE_CUTOFF_AFTER_S", 120.0),
         api_key=_env("ANTHROPIC_API_KEY"),
         enable_refusal_fallback=_env_bool("CLAUDE_REFUSAL_FALLBACK", True),
         cli_binary=_env("CLAUDE_CLI_BINARY", "claude"),

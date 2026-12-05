@@ -8,6 +8,7 @@ hard gates have to be exactly right, and the score has to order sensibly.
 from __future__ import annotations
 
 import asyncio
+import re
 
 from datetime import datetime, timedelta, timezone
 
@@ -15,6 +16,7 @@ import pytest
 
 from jobpilot.agents.matcher import MatcherAgent
 from jobpilot.config import get_settings
+from jobpilot.gateway import CallTooLong
 from jobpilot.pipelines import discover
 from jobpilot.agents.matcher import (
     PREFILTER_WEIGHTS,
@@ -383,6 +385,39 @@ class TestTriageConcurrency:
         assert verdicts["0"]["decision"] == "deep_look"
         assert verdicts["29"]["decision"] == "deep_look"
 
+    async def test_a_cut_off_batch_splits_until_it_fits(self):
+        """The ceiling is discovered, not configured.
+
+        A sandbox proxy cut every request off at 183s; so does Azure Container
+        Apps ingress at 240s by default. Retrying an identical call just
+        reproduces the failure, so the batch halves instead.
+        """
+        agent = _SplittingMatcher(tolerates=3)
+        verdicts = await agent.triage(
+            career_graph={}, jobs=self.listings(8), batch_size=8, concurrency=2
+        )
+        assert len(verdicts) == 8, "a split lost listings"
+        assert agent.sizes[0] == 8, "the first attempt should use the configured size"
+        assert max(agent.sizes[1:]) <= 4, "the batch did not halve"
+        assert all(size <= 3 for size in agent.sizes if size in (1, 2, 3))
+
+    async def test_splitting_stops_at_one_listing(self):
+        """A listing nothing can triage is skipped, not retried forever."""
+        agent = _SplittingMatcher(tolerates=0)
+        verdicts = await agent.triage(
+            career_graph={}, jobs=self.listings(4), batch_size=4, concurrency=1
+        )
+        assert verdicts == {}, "nothing should be invented for a listing never scored"
+        assert agent.sizes.count(1) == 4, "each listing should get exactly one solo try"
+        assert 1 <= min(agent.sizes)
+
+    async def test_one_bad_listing_does_not_sink_the_rest(self):
+        agent = _SplittingMatcher(tolerates=1)
+        verdicts = await agent.triage(
+            career_graph={}, jobs=self.listings(4), batch_size=4, concurrency=2
+        )
+        assert len(verdicts) == 4
+
     async def test_shape_comes_from_settings(self, monkeypatch):
         """The call with no arguments must follow the deployment's settings.
 
@@ -408,8 +443,37 @@ class _SilentLog:
     async def info(self, *args, **kwargs) -> None:
         return None
 
+    async def warn(self, *args, **kwargs) -> None:
+        return None
+
     async def result(self, *args, **kwargs) -> None:
         return None
+
+
+class _SplittingMatcher(MatcherAgent):
+    """Fails any batch larger than `tolerates`, the way a duration cap does.
+
+    Answers from the ids in the prompt rather than a call counter, so a test
+    can tell "every listing got a verdict" from "the right number of calls
+    happened to be made".
+    """
+
+    def __init__(self, tolerates: int) -> None:
+        self.log = _SilentLog()
+        self.tolerates = tolerates
+        self.sizes: list[int] = []
+
+    async def ask_json(self, prompt, schema, **kwargs):  # type: ignore[override]
+        ids = re.findall(r'<listing id="([^"]+)">', prompt)
+        self.sizes.append(len(ids))
+        if len(ids) > self.tolerates:
+            raise CallTooLong(
+                f"cut off with {len(ids)} listings in flight", elapsed_s=183.0
+            )
+        return {
+            "triage": [{"id": job_id, "decision": "deep_look"} for job_id in ids],
+            "notes": "",
+        }
 
 
 class _FakeMatcher(MatcherAgent):

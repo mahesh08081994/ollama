@@ -9,8 +9,32 @@ cheap path is getting it right first time.
 
 from __future__ import annotations
 
-from jobpilot.gateway.base import extract_json
-from jobpilot.gateway import _retryable
+import asyncio
+
+import pytest
+
+from jobpilot import gateway as gateway_module
+from jobpilot.config import get_settings
+from jobpilot.gateway import CallTooLong, Gateway, _retryable
+from jobpilot.gateway.base import GatewayError, LLMRequest, Msg, extract_json
+
+
+async def _noop(*args, **kwargs):
+    return None
+
+
+def _clock(values):
+    """monotonic() returning each value in turn, then repeating the last."""
+    remaining = list(values)
+
+    def tick() -> float:
+        return remaining.pop(0) if len(remaining) > 1 else remaining[0]
+
+    return tick
+
+
+def _request() -> LLMRequest:
+    return LLMRequest(agent="matcher", messages=[Msg(role="user", content="hi")])
 
 
 class TestCleanInput:
@@ -126,3 +150,79 @@ class TestRetryable:
 
     def test_a_schema_failure_is_not_retried(self):
         assert not _retryable("model returned invalid json for the schema")
+
+
+class TestCutoffClassification:
+    """A failure's age decides whether trying again can possibly help.
+
+    The CLI emits the same "401; Authentication error · This may be a
+    temporary network issue, please try again" for two unrelated events: a
+    genuine blip on the hop to the API, and a request that something
+    downstream cut off mid-flight. The text is identical; only the clock
+    tells them apart.
+
+    Measured: the dev sandbox's proxy severs every request at 183s, streaming
+    or not. Azure Container Apps ingress defaults to 240s. Three retries of a
+    call that cannot finish turned a 3-minute failure into a 9-minute one.
+    """
+
+    @staticmethod
+    def _gateway(fail_after_s: float, attempts_seen: list[int]):
+        class _Backend:
+            mode = "test"
+
+            async def complete(self, req):
+                attempts_seen.append(1)
+                await asyncio.sleep(0)
+                raise GatewayError(
+                    "Claude CLI reported failure: 401; Authentication error · "
+                    "This may be a temporary network issue, please try again"
+                )
+
+            async def stream(self, req):  # pragma: no cover - unused here
+                raise NotImplementedError
+
+        gateway = Gateway(_Backend())
+        gateway._guard_budget = _noop  # type: ignore[method-assign]
+        gateway._record = _noop  # type: ignore[method-assign]
+        return gateway
+
+    async def test_a_late_failure_is_not_retried(self, monkeypatch):
+        attempts: list[int] = []
+        gateway = self._gateway(0.0, attempts)
+        monkeypatch.setattr(gateway_module.time, "monotonic", _clock([0.0, 183.0]))
+
+        with pytest.raises(CallTooLong) as caught:
+            await gateway.complete(_request())
+
+        assert attempts == [1], "a call that ran out of time was asked again"
+        assert caught.value.elapsed_s == pytest.approx(183.0)
+        assert "send less work per call" in str(caught.value)
+
+    async def test_a_prompt_failure_is_still_retried(self, monkeypatch):
+        """The same text, arriving fast, is the transient blip it claims to be."""
+        attempts: list[int] = []
+        gateway = self._gateway(0.0, attempts)
+        monkeypatch.setattr(
+            gateway_module.time, "monotonic", _clock([0.0, 0.4] * 6)
+        )
+        monkeypatch.setattr(gateway_module.asyncio, "sleep", _noop)
+
+        with pytest.raises(GatewayError) as caught:
+            await gateway.complete(_request())
+
+        assert len(attempts) == 3, "a transient failure should use all attempts"
+        assert not isinstance(caught.value, CallTooLong)
+
+    async def test_the_threshold_is_configurable(self, monkeypatch):
+        attempts: list[int] = []
+        gateway = self._gateway(0.0, attempts)
+        monkeypatch.setenv("CLAUDE_CUTOFF_AFTER_S", "10")
+        get_settings.cache_clear()
+        monkeypatch.setattr(gateway_module.time, "monotonic", _clock([0.0, 11.0]))
+        try:
+            with pytest.raises(CallTooLong):
+                await gateway.complete(_request())
+            assert attempts == [1]
+        finally:
+            get_settings.cache_clear()
