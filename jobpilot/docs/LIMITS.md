@@ -29,11 +29,48 @@ exhaust one. That is why the pipeline is a funnel:
 
 1. A deterministic Python prefilter — hard gates, then a weighted score. **Free.**
 2. One batched triage call for ten listings at a time, three calls in
-   flight. **One call per batch.**
+   flight, halving itself if the network cuts it off (below). **One call per
+   batch.**
 3. A deep screen plus a critic pass, for the top 20 only. **Two calls each.**
 
 and why the gateway holds a rolling token budget (`CLAUDE_BUDGET_*`) that
 refuses to start work it cannot finish, rather than dying halfway through.
+
+### How long one call may take is not yours to decide
+
+Something between this service and the model will cut a long request off, and
+it will not be the model that does it. Two measured ceilings:
+
+| Where | Ceiling | Notes |
+|---|---|---|
+| The dev container's egress proxy | **183s** | Measured directly, twice: streaming and non-streaming died at 184s and 183s. Keeping the connection busy does not help — it is a duration cap, not an idle timeout. |
+| Azure Container Apps ingress | 240s | Platform default for HTTP requests. |
+
+This matters more than it sounds, because the Claude Code CLI reports a
+severed request as:
+
+```
+401; Authentication error · This may be a temporary network issue, please try again
+```
+
+Both halves of that are wrong. The token is fine, and trying again reproduces
+the failure to the second. Taking the advice literally — adding the phrase to
+the retry list — turned a 3-minute failure into a 9-minute one and killed a
+run that had already fetched 2,512 live listings.
+
+So the clock decides, not the message. A failure arriving after
+`CLAUDE_CUTOFF_AFTER_S` (default 120s, below both ceilings above) is raised as
+`CallTooLong` and never retried; the same wording arriving in under a second
+is treated as the transient blip it claims to be.
+
+The one agent that can act on it does. Triage halves its batch and retries the
+halves, down to a single listing, so the ceiling is **discovered rather than
+configured** — `TRIAGE_BATCH_SIZE` is a guess about someone else's timeout and
+will be wrong on some network. A listing that still cannot be scored alone is
+skipped and reported, never guessed at. The deep screen cannot split (one job
+per call by construction), so a cut-off there drops that job and the run
+continues; if every job is dropped, the run finishes and says so rather than
+offering an empty approval gate.
 
 ---
 
