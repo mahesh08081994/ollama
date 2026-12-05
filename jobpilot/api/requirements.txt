@@ -1,0 +1,18 @@
+# Core API + agents
+fastapi==0.165.1
+uvicorn[standard]==0.55.0
+pydantic==2.14.4
+asyncpg==0.32.0
+httpx==0.29.0
+python-multipart==0.0.34
+
+# Document handling
+pypdf==7.2.0
+python-docx==1.2.0
+
+# Claude, api mode (cli mode needs no Python dependency)
+anthropic==2.17.0
+
+# Azure Blob Storage via managed identity
+azure-identity==1.27.1
+azure-storage-blob==12.31.1

@@ -159,6 +159,31 @@ def audit(
     issues: list[Issue] = []
     lost = 0.0
 
+    # A resume with no substance must not score well by dodging the checks.
+    # Layout and text-layer checks pass when no file signals are given, and the
+    # date check has nothing to complain about when there are no dates — so an
+    # empty document would otherwise collect their weight for free and report a
+    # middling score. That number would be worse than useless: it would read as
+    # "half decent" when the real problem is that nothing parsed.
+    if not _has_substance(resume):
+        report.max_score = 100.0
+        report.score = 0.0
+        report.issues = [
+            Issue(
+                "content.empty",
+                "blocker",
+                "There is no resume content to score — no experience, projects "
+                "or skills were found.",
+                "If you uploaded a file, it probably did not parse: check it has "
+                "a real text layer, then re-upload. Otherwise fill in your "
+                "experience and skills.",
+                "resume",
+                100.0,
+            )
+        ]
+        report.stats = {"experience_entries": 0, "skill_items": 0, "has_summary": False}
+        return report
+
     lost += _check_contact(resume, issues)
     lost += _check_headings(resume, issues)
     lost += _check_layout(signals, issues)
@@ -192,6 +217,15 @@ def audit(
         "has_summary": bool(resume.summary.strip()),
     }
     return report
+
+
+def _has_substance(resume: ResumeContent) -> bool:
+    """Is there enough here to audit at all?
+
+    Contact details alone are not a resume. We require at least one piece of
+    evidence a reader could assess: a job, a project, or a skills list.
+    """
+    return bool(resume.experience or resume.projects or resume.skill_set())
 
 
 def _check_contact(resume: ResumeContent, issues: list[Issue]) -> float:

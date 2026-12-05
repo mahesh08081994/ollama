@@ -1,0 +1,3 @@
+-r requirements.txt
+# Browser automation for the apply pipeline, and PDF rendering
+playwright==1.65.3
