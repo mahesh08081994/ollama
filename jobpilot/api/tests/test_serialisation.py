@@ -17,6 +17,34 @@ from uuid import UUID, uuid4
 from jobpilot.routers.deps import stringify
 
 
+import contextlib
+import os
+
+from jobpilot.config import get_settings
+from jobpilot.services import browser
+
+
+@contextlib.contextmanager
+def _env(**values: str):
+    """Rebuild the settings from these environment variables, then restore.
+
+    Going through the environment rather than the dataclass also checks the
+    variable names a deployment actually sets.
+    """
+    previous = {key: os.environ.get(key) for key in values}
+    os.environ.update(values)
+    get_settings.cache_clear()
+    try:
+        yield get_settings()
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        get_settings.cache_clear()
+
+
 class TestStringify:
     def test_decimal_becomes_a_number(self):
         row = stringify({"salary_min": Decimal("4200000")})
@@ -105,3 +133,34 @@ class TestErrorDescription:
             pass
 
         assert describe(ApplyBlocked("this board forbids it")) == "this board forbids it"
+
+
+class TestLaunchOptions:
+    """Both browsers in this app have to run the same binary.
+
+    Form automation and PDF rendering each launch Chromium. When only one of
+    them honoured the configured path, the PDFs silently failed on an image
+    that ships its own browser.
+    """
+
+    def test_no_path_configured_leaves_playwright_to_find_it(self):
+        with _env(PLAYWRIGHT_EXECUTABLE_PATH="", PLAYWRIGHT_HEADLESS="true"):
+            options = browser.launch_options()
+        assert "executable_path" not in options
+        assert options["headless"] is True
+        assert "--no-sandbox" in options["args"]
+
+    def test_a_configured_path_is_passed_through(self):
+        with _env(PLAYWRIGHT_EXECUTABLE_PATH="/opt/pw-browsers/chromium"):
+            options = browser.launch_options()
+        assert options["executable_path"] == "/opt/pw-browsers/chromium"
+
+    def test_the_pdf_renderer_gets_the_same_binary(self):
+        with _env(PLAYWRIGHT_EXECUTABLE_PATH="/opt/chrome", PLAYWRIGHT_HEADLESS="false"):
+            form = browser.launch_options()
+            pdf = browser.launch_options(headless=True)
+        assert pdf["executable_path"] == form["executable_path"]
+        # A visible browser for form work must not make the PDF renderer
+        # try to open a window.
+        assert form["headless"] is False
+        assert pdf["headless"] is True

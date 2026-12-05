@@ -90,27 +90,77 @@ async def run(ctx: RunContext) -> dict[str, Any]:
         if outcome is not None:
             prepared.append(outcome)
 
-    ready = [item for item in prepared if item["status"] == "awaiting_approval"]
-    handoff = [item for item in prepared if item["route"] != "auto_form"]
+    # Four outcomes, and every prepared application is in exactly one of
+    # them. An earlier version parked only when something was ready to
+    # submit, which stranded the common case: a form filled in correctly
+    # with two questions only the candidate can answer. The work was in the
+    # database and the run said "0 applications".
+    groups = _group(prepared)
 
-    await ctx.phase("Ready for your approval", 0.9)
-    await ctx.log.result(
-        f"{len(ready)} application(s) filled in and waiting for your approval"
-        + (f", {len(handoff)} need to be done by hand" if handoff else ""),
-    )
+    await ctx.phase("Ready for your review", 0.9)
+    await ctx.log.result(_describe_outcome(groups))
 
-    if not ready and not handoff:
+    if not prepared:
         return {"prepared": 0, "submitted": 0}
 
     await ctx.park_for_approval(
         subject_type="application",
-        summary=(
-            f"{len(ready)} application(s) filled in and ready to submit."
-            + (f" {len(handoff)} need a manual hand-off." if handoff else "")
-        ),
+        summary=_approval_summary(groups),
         payload={"applications": json_safe(prepared)},
     )
     raise AssertionError("unreachable: park_for_approval always raises")
+
+
+def _group(prepared: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """Sort prepared applications by what the candidate has to do next."""
+    groups: dict[str, list[dict[str, Any]]] = {
+        "ready": [], "needs_input": [], "handoff": [], "blocked": []
+    }
+    for item in prepared:
+        if item["route"] != "auto_form":
+            groups["handoff"].append(item)
+        elif item["status"] == "awaiting_approval":
+            groups["ready"].append(item)
+        elif item["status"] == "needs_input":
+            groups["needs_input"].append(item)
+        else:
+            groups["blocked"].append(item)
+    return groups
+
+
+def _describe_outcome(groups: dict[str, list[dict[str, Any]]]) -> str:
+    total = sum(len(items) for items in groups.values())
+    if not total:
+        return "Nothing could be prepared."
+    parts = []
+    if groups["ready"]:
+        parts.append(f"{len(groups['ready'])} ready to submit")
+    if groups["needs_input"]:
+        parts.append(
+            f"{len(groups['needs_input'])} waiting on answers only you can give"
+        )
+    if groups["handoff"]:
+        parts.append(f"{len(groups['handoff'])} to send by hand")
+    if groups["blocked"]:
+        parts.append(f"{len(groups['blocked'])} not worth sending")
+    return f"Prepared {total} application(s): " + ", ".join(parts) + "."
+
+
+def _approval_summary(groups: dict[str, list[dict[str, Any]]]) -> str:
+    if groups["ready"]:
+        summary = f"{len(groups['ready'])} application(s) filled in and ready to submit."
+    else:
+        summary = "No application is ready to submit yet."
+    if groups["needs_input"]:
+        summary += (
+            f" {len(groups['needs_input'])} need an answer from you first — the "
+            "questions are on each one."
+        )
+    if groups["handoff"]:
+        summary += f" {len(groups['handoff'])} need a manual hand-off."
+    if groups["blocked"]:
+        summary += f" {len(groups['blocked'])} were not worth sending."
+    return summary
 
 
 async def resume_after_approval(
@@ -127,6 +177,7 @@ async def resume_after_approval(
                 "WHERE id = $1",
                 item["application_id"],
             )
+        await ctx.phase("Nothing submitted", 1.0)
         await ctx.log.result("Nothing submitted. The drafts are kept.")
         return {"submitted": 0, "rejected": True}
 
@@ -301,6 +352,7 @@ async def _prepare_one(
         return _record(
             application_id, job, route, "blocked", apply_url, [], blocking,
             artifact_keys, cover_letter, plan, None,
+            blocked_reason=str(plan.get("readiness_reason") or ""),
         )
 
     if route != "auto_form":
@@ -353,6 +405,7 @@ async def _prepare_one(
         return _record(
             application_id, job, "manual_handoff", "manual_handoff", apply_url,
             [], blocking, artifact_keys, cover_letter, plan, inspection_dict,
+            blocked_reason=reason,
         )
 
     form_plan = await FormAgent(
@@ -375,21 +428,22 @@ async def _prepare_one(
         )
 
     open_questions = list(form_plan.get("open_questions") or [])
+    # The planner's questions are preparation for the interview and for
+    # questions this particular form may not even ask. They belong in front of
+    # the candidate, but they must not hold back a form that is filled in:
+    # "How did you hear about this role?" is not a field on this page.
     for item in blocking:
         open_questions.append(
             {
                 "selector": "",
                 "label": item.get("question_text", ""),
                 "question": item.get("why") or item.get("question_text", ""),
-                "required": True,
+                "required": False,
+                "kind": "preparation",
                 "suggested_answer": item.get("answer", ""),
                 "options": [],
             }
         )
-
-    required_unanswered = [
-        question for question in open_questions if question.get("required")
-    ]
 
     # --- fill it for real, without submitting -------------------------------
     uploads = await _materialise_uploads(
@@ -410,8 +464,15 @@ async def _prepare_one(
     for selector, error in dry_run.failed:
         await ctx.log.warn(f"{label}: could not fill {selector} — {error}")
 
-    status = "needs_input" if required_unanswered else "awaiting_approval"
-    if dry_run.stopped_reason:
+    # Whether this can be submitted is the page's call, not the model's. After
+    # the fill, the page itself reports which required fields it still
+    # rejects — an empty required question, or the attestation tick-box the
+    # plan leaves alone on purpose.
+    blockers = list(dry_run.blocking_fields)
+    open_questions = _merge_blockers(open_questions, blockers)
+
+    status = "needs_input" if blockers else "awaiting_approval"
+    if dry_run.stopped_reason and not blockers:
         status = "needs_input"
         open_questions.append(
             {
@@ -423,6 +484,8 @@ async def _prepare_one(
                 "options": [],
             }
         )
+    if blockers:
+        await ctx.log.warn(f"{label}: {browser.describe_blockers(blockers)}")
 
     await db.execute(
         """
@@ -450,8 +513,8 @@ async def _prepare_one(
     await ctx.log.result(
         f"{label}: {len(dry_run.filled)} field(s) filled"
         + (
-            f", {len(required_unanswered)} question(s) need you"
-            if required_unanswered
+            f", {len(blockers)} still need you on the page"
+            if blockers
             else ", ready to submit"
         ),
         application_id=application_id,
@@ -461,7 +524,54 @@ async def _prepare_one(
         application_id, job, "auto_form", status, apply_url, fills,
         open_questions, all_artifacts, cover_letter, plan, inspection_dict,
         summary=form_plan.get("summary", ""),
+        skipped=(form_plan.get("skipped") or []) + extra_skips,
+        blocked_reason=(
+            dry_run.stopped_reason or browser.describe_blockers(blockers)
+        ),
+        filled_count=len(dry_run.filled),
     )
+
+
+def _merge_blockers(
+    open_questions: list[dict[str, Any]], blockers: list[dict[str, str]]
+) -> list[dict[str, Any]]:
+    """Mark the questions the page is actually waiting on, and add the rest.
+
+    The form agent's own `required` flag is its opinion. This replaces it with
+    the page's verdict, so one blocker cannot be talked away and nothing the
+    page is waiting on goes unlisted.
+    """
+    blocking_selectors = {
+        item.get("selector", "") for item in blockers if item.get("selector")
+    }
+    merged: list[dict[str, Any]] = []
+    for question in open_questions:
+        selector = question.get("selector") or ""
+        if question.get("kind") == "preparation":
+            merged.append(question)
+            continue
+        merged.append({**question, "required": selector in blocking_selectors})
+
+    listed = {question.get("selector") or "" for question in merged}
+    for item in blockers:
+        selector = item.get("selector", "")
+        if selector and selector in listed:
+            continue
+        merged.append(
+            {
+                "selector": selector,
+                "label": item.get("label", "") or selector,
+                "question": (
+                    item.get("message")
+                    or "The form will not accept this as answered."
+                ),
+                "required": True,
+                "kind": "page_blocker",
+                "suggested_answer": "",
+                "options": [],
+            }
+        )
+    return merged
 
 
 def _record(
@@ -477,7 +587,15 @@ def _record(
     plan: dict[str, Any],
     inspection: dict[str, Any] | None,
     summary: str = "",
+    skipped: list[dict[str, Any]] | None = None,
+    blocked_reason: str = "",
+    filled_count: int | None = None,
 ) -> dict[str, Any]:
+    """The record the approval payload carries, and the UI reads.
+
+    Everything the candidate needs to judge one application has to be in
+    here: the approval gate reads this payload, not the database.
+    """
     return {
         "application_id": application_id,
         "job_id": str(job["id"]),
@@ -487,7 +605,10 @@ def _record(
         "route": route,
         "status": status,
         "fill_plan": fills,
+        "filled_count": len(fills) if filled_count is None else filled_count,
         "open_questions": open_questions,
+        "skipped": skipped or [],
+        "blocked_reason": blocked_reason,
         "artifacts": artifacts,
         "cover_letter": cover_letter,
         "planner_notes": plan.get("application_notes") or [],

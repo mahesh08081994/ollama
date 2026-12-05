@@ -252,12 +252,25 @@ _EXTRACT_JS = r"""
 """
 
 
-async def _launch(playwright: Any):
+def launch_options(*, headless: bool | None = None) -> dict[str, Any]:
+    """Chromium launch options, in one place.
+
+    Two things in this app drive a browser — form automation here and PDF
+    rendering in resume_io. They have to agree on which binary to run, or an
+    image that ships its own Chromium works for one and not the other.
+    """
     settings = get_settings()
-    return await playwright.chromium.launch(
-        headless=settings.playwright_headless,
-        args=["--no-sandbox", "--disable-dev-shm-usage"],
-    )
+    options: dict[str, Any] = {
+        "headless": settings.playwright_headless if headless is None else headless,
+        "args": ["--no-sandbox", "--disable-dev-shm-usage"],
+    }
+    if settings.playwright_executable_path:
+        options["executable_path"] = settings.playwright_executable_path
+    return options
+
+
+async def _launch(playwright: Any):
+    return await playwright.chromium.launch(**launch_options())
 
 
 async def inspect_form(url: str, *, screenshot: bool = True) -> FormInspection:
@@ -361,6 +374,8 @@ class ExecutionResult:
     final_url: str = ""
     screenshot_png: bytes | None = None
     stopped_reason: str = ""
+    # Required fields the page itself refused to accept as answered.
+    blocking_fields: list[dict[str, str]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -370,6 +385,7 @@ class ExecutionResult:
             "confirmation_text": self.confirmation_text,
             "final_url": self.final_url,
             "stopped_reason": self.stopped_reason,
+            "blocking_fields": self.blocking_fields,
         }
 
 
@@ -382,6 +398,60 @@ SUBMIT_SELECTORS = (
     "button:has-text('Send application')",
     "button:has-text('Apply')",
 )
+
+# Why a page refused to submit, in the page's own words. HTML validation is
+# the usual reason — a required field the plan deliberately left alone, most
+# often a legal attestation — and "found no confirmation message" does not
+# tell the candidate which one to go and tick.
+_INVALID_JS = r"""
+() => {
+  const labelText = (el) => {
+    if (el.id) {
+      const tag = document.querySelector(`label[for="${el.id}"]`);
+      if (tag && tag.innerText.trim()) return tag.innerText.trim();
+    }
+    const parent = el.closest('label');
+    if (parent && parent.innerText.trim()) return parent.innerText.trim();
+    return el.getAttribute('aria-label') || el.name || el.id || '';
+  };
+  const out = [];
+  for (const el of document.querySelectorAll(
+    'input:invalid, select:invalid, textarea:invalid'
+  )) {
+    out.push({
+      selector: el.id ? '#' + el.id : (el.name ? `[name="${el.name}"]` : el.tagName),
+      label: labelText(el).replace(/\s*\*\s*$/, '').slice(0, 160),
+      message: (el.validationMessage || '').slice(0, 160),
+      kind: (el.type || el.tagName).toLowerCase(),
+    });
+  }
+  return out;
+}
+"""
+
+
+async def _blocking_fields(page: Any) -> list[dict[str, str]]:
+    try:
+        return await page.evaluate(_INVALID_JS)
+    except Exception:  # noqa: BLE001 - a diagnostic must never break a run
+        return []
+
+
+def describe_blockers(blockers: list[dict[str, str]]) -> str:
+    named = [item for item in blockers if item.get("label")]
+    if not named:
+        return ""
+    listed = "; ".join(
+        f"{item['label']}" + (f" ({item['message']})" if item.get("message") else "")
+        for item in named[:6]
+    )
+    return (
+        "The form will not submit until these are answered on the page: "
+        + listed
+        + ". Fields like a tick-box certifying the information are left for "
+        "you on purpose."
+    )
+
 
 CONFIRMATION_MARKERS = (
     "thank you for applying", "application received", "application submitted",
@@ -453,6 +523,10 @@ async def execute_plan(
 
             result.screenshot_png = await page.screenshot(full_page=True)
             result.final_url = page.url
+            # Ask the page what it still refuses to accept. On a dry run this
+            # is the honest answer to "could this be submitted?" — far better
+            # than trusting the plan's own account of what it filled.
+            result.blocking_fields = await _blocking_fields(page)
 
             if submit:
                 submitted = await _click_submit(page)
@@ -481,7 +555,10 @@ async def execute_plan(
                         marker in lowered for marker in CONFIRMATION_MARKERS
                     )
                     if not result.submitted:
-                        result.stopped_reason = (
+                        result.blocking_fields = await _blocking_fields(page)
+                        result.stopped_reason = describe_blockers(
+                            result.blocking_fields
+                        ) or (
                             "Submitted the form but found no confirmation message. "
                             "Check the screenshot before counting this as applied."
                         )

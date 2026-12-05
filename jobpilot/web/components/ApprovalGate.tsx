@@ -2,7 +2,13 @@
 
 import { useMemo, useState } from "react";
 import { api } from "@/lib/api";
-import type { Approval, ApprovalJob, PreparedApplication, Suggestion } from "@/lib/types";
+import type {
+  Approval,
+  ApprovalJob,
+  OpenQuestion,
+  PreparedApplication,
+  Suggestion,
+} from "@/lib/types";
 import { Badge, Button, Empty, ErrorNote, Likelihood } from "./ui";
 
 /**
@@ -191,8 +197,11 @@ function itemsOf(approval: Approval): GateItem[] {
   }
   if (payload.applications?.length) {
     return payload.applications.map((application) => ({
-      id: application.id,
-      selectable: application.route === "auto_form",
+      id: application.application_id,
+      // Only an application the pipeline parked as awaiting_approval can be
+      // submitted. Ticking one that still needs an answer would promise
+      // something the submit step then silently drops.
+      selectable: application.status === "awaiting_approval",
       body: <ApplicationReview application={application} />,
     }));
   }
@@ -298,21 +307,129 @@ function JobReview({ job }: { job: ApprovalJob }) {
   );
 }
 
+const APPLICATION_TONE: Record<string, "good" | "warn" | "bad" | "accent"> = {
+  awaiting_approval: "good",
+  needs_input: "warn",
+  manual_handoff: "warn",
+  blocked: "bad",
+  failed: "bad",
+};
+
+const APPLICATION_LABEL: Record<string, string> = {
+  awaiting_approval: "ready to submit",
+  needs_input: "needs your answer",
+  manual_handoff: "apply by hand",
+  blocked: "not worth sending",
+  failed: "could not be prepared",
+};
+
+/** The screenshot of the form as the agent left it — the thing worth looking
+ *  at before approving. Falls back to the empty form it first read. */
+function filledShot(application: PreparedApplication): string | undefined {
+  const artifacts = application.artifacts || [];
+  return (
+    artifacts.find((item) => item.kind === "screenshot_filled")?.key ||
+    artifacts.find((item) => item.kind === "screenshot_form")?.key
+  );
+}
+
+/** One unanswered question, answerable here.
+ *
+ *  Without this the questions were a dead end: the gate listed them, and the
+ *  only way to act was to retype each one in Settings. The answer bank is
+ *  what the form agent reads on the next run, so saving from here closes the
+ *  loop — and the draft answer is already in the box when there is one.
+ */
+function OpenQuestionAnswer({ question }: { question: OpenQuestion }) {
+  const text = question.question || question.label || "";
+  const [answer, setAnswer] = useState(question.suggested_answer || "");
+  const [state, setState] = useState<"idle" | "saving" | "saved" | "failed">("idle");
+
+  const save = async () => {
+    if (!answer.trim()) return;
+    setState("saving");
+    try {
+      await api.saveAnswer(question.label || text, answer.trim(), text);
+      setState("saved");
+    } catch {
+      setState("failed");
+    }
+  };
+
+  return (
+    <div className="space-y-1">
+      <p className="text-[11px] text-ink-soft">
+        • {text}
+        {question.required && <span className="ml-1 text-warn">(required)</span>}
+      </p>
+      <div className="flex gap-1.5">
+        {question.options && question.options.length > 0 ? (
+          <select
+            value={answer}
+            onChange={(event) => {
+              setAnswer(event.target.value);
+              setState("idle");
+            }}
+            className="flex-1 rounded border border-line bg-surface px-2 py-1 text-[11px]"
+          >
+            <option value="">Choose…</option>
+            {question.options.map((option) => (
+              <option key={option} value={option}>
+                {option}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <input
+            value={answer}
+            onChange={(event) => {
+              setAnswer(event.target.value);
+              setState("idle");
+            }}
+            placeholder="Your answer"
+            className="flex-1 rounded border border-line bg-surface px-2 py-1 text-[11px]"
+          />
+        )}
+        <Button
+          variant="ghost"
+          onClick={save}
+          disabled={state === "saving" || !answer.trim()}
+        >
+          {state === "saved" ? "Saved" : state === "saving" ? "Saving…" : "Save"}
+        </Button>
+      </div>
+      {state === "failed" && (
+        <p className="text-[10px] text-bad">That did not save. Try again.</p>
+      )}
+    </div>
+  );
+}
+
 function ApplicationReview({ application }: { application: PreparedApplication }) {
+  const questions = application.open_questions || [];
+  // The page's verdict decides what blocks; the planner's questions are
+  // preparation and never hold up a form that is filled in.
+  const blocking = questions.filter(
+    (item) => item.required && item.kind !== "preparation",
+  );
+  const preparation = questions.filter(
+    (item) => !item.required || item.kind === "preparation",
+  );
+
   return (
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-sm font-medium">{application.title}</span>
         <span className="text-xs text-ink-soft">{application.company}</span>
-        <Badge tone={application.route === "auto_form" ? "good" : "warn"}>
-          {application.route === "auto_form"
-            ? "ready to submit"
-            : application.route === "manual_handoff"
-              ? "apply by hand"
-              : "blocked"}
+        <Badge tone={APPLICATION_TONE[application.status] ?? "warn"}>
+          {APPLICATION_LABEL[application.status] ?? application.status}
         </Badge>
-        {application.fields_filled !== undefined && (
-          <Badge>{application.fields_filled} fields filled</Badge>
+        {application.filled_count !== undefined && application.filled_count > 0 && (
+          <Badge>
+            {application.filled_count}
+            {application.field_count ? ` of ${application.field_count}` : ""} field(s)
+            filled
+          </Badge>
         )}
       </div>
 
@@ -320,32 +437,54 @@ function ApplicationReview({ application }: { application: PreparedApplication }
         <p className="text-xs leading-relaxed text-warn">{application.blocked_reason}</p>
       )}
 
-      {application.open_questions && application.open_questions.length > 0 && (
-        <div className="rounded border border-warn/30 bg-warn/5 px-2.5 py-1.5">
+      {application.summary && (
+        <p className="text-xs leading-relaxed text-ink-soft">{application.summary}</p>
+      )}
+
+      {blocking.length > 0 && (
+        <div className="space-y-2 rounded border border-warn/30 bg-warn/5 px-2.5 py-2">
           <p className="text-[11px] font-medium text-warn">
-            Needs your answer before this can be sent:
+            The form will not go until these are answered:
           </p>
-          <ul className="mt-1 space-y-0.5">
-            {application.open_questions.map((item, index) => (
-              <li key={index} className="text-[11px] text-ink-soft">
-                • {item.question}
-                {item.why && <span className="opacity-70"> — {item.why}</span>}
-              </li>
-            ))}
-          </ul>
+          {blocking.map((item, index) => (
+            <OpenQuestionAnswer key={index} question={item} />
+          ))}
+          <p className="text-[10px] text-ink-soft/70">
+            Saved answers go to your answer bank, so the agent uses your words
+            on the next run instead of asking again.
+          </p>
         </div>
       )}
 
-      {application.rejected_fields && application.rejected_fields.length > 0 && (
+      {preparation.length > 0 && (
+        <details className="rounded border border-line px-2.5 py-1.5 text-[11px]">
+          <summary className="cursor-pointer text-ink-soft hover:text-accent">
+            {preparation.length} question(s) worth having an answer to
+          </summary>
+          <p className="mt-1 text-[10px] text-ink-soft/70">
+            Not fields on this form — what an interviewer is likely to ask.
+            Answering them here teaches the agent for next time.
+          </p>
+          <div className="mt-1.5 space-y-2">
+            {preparation.map((item, index) => (
+              <OpenQuestionAnswer key={index} question={item} />
+            ))}
+          </div>
+        </details>
+      )}
+
+      {application.skipped && application.skipped.length > 0 && (
         <details className="text-[11px]">
           <summary className="cursor-pointer text-ink-soft hover:text-accent">
-            {application.rejected_fields.length} field(s) deliberately left alone
+            {application.skipped.length} field(s) deliberately left alone
           </summary>
           <ul className="mt-1 space-y-0.5 border-l border-line pl-3 text-ink-soft">
-            {application.rejected_fields.map((item, index) => (
+            {application.skipped.map((item, index) => (
               <li key={index}>
-                <strong className="font-medium">{item.label || "(unlabelled)"}</strong> —{" "}
-                {item.reason}
+                <strong className="font-medium">
+                  {item.label || item.selector || "(unlabelled)"}
+                </strong>{" "}
+                — {item.reason}
               </li>
             ))}
           </ul>
@@ -353,9 +492,9 @@ function ApplicationReview({ application }: { application: PreparedApplication }
       )}
 
       <div className="flex flex-wrap gap-3">
-        {application.screenshot_key && (
+        {filledShot(application) && (
           <a
-            href={api.fileUrl(application.screenshot_key)}
+            href={api.fileUrl(filledShot(application)!)}
             target="_blank"
             rel="noreferrer noopener"
             className="text-[11px] text-accent hover:underline"

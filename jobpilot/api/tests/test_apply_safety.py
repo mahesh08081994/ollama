@@ -10,6 +10,8 @@ dropped rather than typed somewhere unexpected.
 from __future__ import annotations
 
 from jobpilot.agents.apply import sanitise_plan
+from jobpilot.pipelines import apply as apply_pipeline
+from jobpilot.services import browser as browser_service
 
 
 def field(selector, *, label="", kind="text", sensitive=False, attestation=False, max_length=None):
@@ -174,3 +176,175 @@ class TestFieldKindAndLength:
         original = fill("#country", "India", kind="text")
         sanitise_plan(plan(original), inspection(field("#country", kind="select")))
         assert original["kind"] == "text"
+
+
+class TestGrouping:
+    """Every prepared application must land in exactly one bucket.
+
+    The bug this guards: parking only when something was ready to submit
+    stranded the common case — a form filled in correctly with two
+    questions only the candidate can answer — and reported "0 applications".
+    """
+
+    @staticmethod
+    def record(status: str, route: str = "auto_form") -> dict[str, object]:
+        return {"application_id": status, "status": status, "route": route}
+
+    def test_each_record_lands_in_one_group(self):
+        prepared = [
+            self.record("awaiting_approval"),
+            self.record("needs_input"),
+            self.record("manual_handoff", route="manual_handoff"),
+            self.record("blocked"),
+        ]
+        groups = apply_pipeline._group(prepared)
+        assert [item["status"] for item in groups["ready"]] == ["awaiting_approval"]
+        assert [item["status"] for item in groups["needs_input"]] == ["needs_input"]
+        assert [item["status"] for item in groups["handoff"]] == ["manual_handoff"]
+        assert [item["status"] for item in groups["blocked"]] == ["blocked"]
+        assert sum(len(items) for items in groups.values()) == len(prepared)
+
+    def test_route_decides_handoff_before_status(self):
+        # A blocklisted board is a hand-off even if the status says otherwise.
+        groups = apply_pipeline._group(
+            [self.record("awaiting_approval", route="blocked")]
+        )
+        assert groups["handoff"] and not groups["ready"]
+
+    def test_an_unknown_status_is_not_silently_dropped(self):
+        groups = apply_pipeline._group([self.record("something_new")])
+        assert len(groups["blocked"]) == 1
+
+    def test_needs_input_alone_still_reports_the_work(self):
+        groups = apply_pipeline._group([self.record("needs_input")])
+        described = apply_pipeline._describe_outcome(groups)
+        assert "Prepared 1 application(s)" in described
+        assert "answers only you can give" in described
+
+    def test_the_summary_does_not_promise_a_submission_that_cannot_happen(self):
+        groups = apply_pipeline._group([self.record("needs_input")])
+        summary = apply_pipeline._approval_summary(groups)
+        assert "No application is ready to submit yet." in summary
+        assert "need an answer from you first" in summary
+
+    def test_the_summary_counts_what_is_ready(self):
+        groups = apply_pipeline._group(
+            [self.record("awaiting_approval"), self.record("needs_input")]
+        )
+        summary = apply_pipeline._approval_summary(groups)
+        assert summary.startswith("1 application(s) filled in and ready to submit.")
+
+    def test_nothing_prepared_says_so(self):
+        assert apply_pipeline._describe_outcome(apply_pipeline._group([])) == (
+            "Nothing could be prepared."
+        )
+
+
+class TestBlockerDescription:
+    """When the page refuses to submit, say which field stopped it.
+
+    "Submitted the form but found no confirmation message" is true and
+    useless. The usual cause is a required tick-box the plan left alone on
+    purpose, and the candidate needs to be told which one.
+    """
+
+    def test_named_fields_are_listed(self):
+        described = browser_service.describe_blockers(
+            [
+                {
+                    "selector": "#certify",
+                    "label": "I certify that the information provided is accurate",
+                    "message": "Please tick this box if you want to proceed.",
+                    "kind": "checkbox",
+                }
+            ]
+        )
+        assert "I certify that the information provided is accurate" in described
+        assert "Please tick this box" in described
+        assert "left for you on purpose" in described
+
+    def test_unlabelled_blockers_fall_back_to_the_generic_message(self):
+        assert browser_service.describe_blockers(
+            [{"selector": "#x", "label": "", "message": "", "kind": "text"}]
+        ) == ""
+
+    def test_nothing_invalid_means_no_message(self):
+        assert browser_service.describe_blockers([]) == ""
+
+    def test_the_list_is_capped(self):
+        blockers = [
+            {"selector": f"#f{index}", "label": f"Field {index}", "message": "", "kind": "text"}
+            for index in range(12)
+        ]
+        described = browser_service.describe_blockers(blockers)
+        assert "Field 5" in described
+        assert "Field 6" not in described
+
+
+class TestMergeBlockers:
+    """The page decides what is blocking, not the form agent.
+
+    Two bugs this guards. The planner's interview-prep questions used to be
+    marked required and held back a form that was completely filled in — "How
+    did you hear about this role?" is not a field on the page. And a field the
+    page is waiting on could go unlisted entirely if the agent had not raised
+    a question about it.
+    """
+
+    def test_a_page_blocker_marks_its_question_required(self):
+        merged = apply_pipeline._merge_blockers(
+            [{"selector": "#why", "label": "Why here?", "required": False}],
+            [{"selector": "#why", "label": "Why here?", "message": "Fill this in."}],
+        )
+        assert merged[0]["required"] is True
+
+    def test_a_question_the_page_accepts_stops_being_required(self):
+        merged = apply_pipeline._merge_blockers(
+            [{"selector": "#why", "label": "Why here?", "required": True}],
+            [],
+        )
+        assert merged[0]["required"] is False
+
+    def test_preparation_questions_are_left_alone(self):
+        merged = apply_pipeline._merge_blockers(
+            [
+                {
+                    "selector": "",
+                    "label": "How did you hear about this role?",
+                    "required": False,
+                    "kind": "preparation",
+                }
+            ],
+            [{"selector": "#certify", "label": "I certify", "message": "Tick this."}],
+        )
+        prep = next(item for item in merged if item["kind"] == "preparation")
+        assert prep["required"] is False
+
+    def test_an_unlisted_blocker_is_added(self):
+        merged = apply_pipeline._merge_blockers(
+            [],
+            [
+                {
+                    "selector": "#certify",
+                    "label": "I certify the information is accurate",
+                    "message": "Please tick this box.",
+                }
+            ],
+        )
+        assert len(merged) == 1
+        assert merged[0]["kind"] == "page_blocker"
+        assert merged[0]["required"] is True
+        assert merged[0]["question"] == "Please tick this box."
+
+    def test_a_blocker_is_not_listed_twice(self):
+        merged = apply_pipeline._merge_blockers(
+            [{"selector": "#why", "label": "Why here?", "required": False}],
+            [{"selector": "#why", "label": "Why here?", "message": "Fill this in."}],
+        )
+        assert len(merged) == 1
+
+    def test_a_blocker_with_no_selector_is_still_shown(self):
+        merged = apply_pipeline._merge_blockers(
+            [], [{"selector": "", "label": "Something", "message": "Required."}]
+        )
+        assert len(merged) == 1 and merged[0]["required"] is True

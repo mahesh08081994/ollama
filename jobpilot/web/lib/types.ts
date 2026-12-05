@@ -100,18 +100,43 @@ export interface ApprovalJob {
   route?: string;
 }
 
+/** One prepared application, exactly as the apply pipeline's `_record`
+ *  writes it into the approval payload. */
 export interface PreparedApplication {
-  id: string;
+  application_id: string;
   job_id: string;
   title: string;
   company: string;
   route: "auto_form" | "manual_handoff" | "blocked";
+  /** awaiting_approval is the only status that can be submitted. */
+  status: "awaiting_approval" | "needs_input" | "manual_handoff" | "blocked" | "failed";
   apply_url?: string;
-  fields_filled?: number;
-  open_questions?: { question: string; why: string }[];
-  rejected_fields?: { label: string; reason: string }[];
-  screenshot_key?: string;
+  filled_count?: number;
+  /** Fields on the page, filled or not. */
+  field_count?: number;
+  open_questions?: OpenQuestion[];
+  /** Fields left alone on purpose: a legal attestation, a sensitive field,
+   *  or one the plan could not ground in the page. */
+  skipped?: { selector?: string; label?: string; reason: string }[];
   blocked_reason?: string;
+  summary?: string;
+  planner_notes?: string[];
+  artifacts?: { kind: string; key: string }[];
+  cover_letter?: string;
+}
+
+export interface OpenQuestion {
+  selector?: string;
+  label?: string;
+  question: string;
+  /** Set from the page's own validation: true means the form will not submit
+   *  until this is answered. */
+  required?: boolean;
+  /** "preparation" questions are not fields on this form — they are what an
+   *  interviewer is likely to ask. They never block a submission. */
+  kind?: "preparation" | "page_blocker";
+  suggested_answer?: string;
+  options?: string[];
 }
 
 export interface AtsIssue {

@@ -163,6 +163,11 @@ class Settings:
     # exists so a deployment can additionally run in dry-run-only mode.
     apply_dry_run_only: bool = False
     playwright_headless: bool = True
+    # Where Chromium lives, when it is not where Playwright expects it. An
+    # image that ships its own browser (or a pinned one under /opt) drifts out
+    # of step with the pip package's build number; this points at it directly
+    # instead of re-downloading a second copy.
+    playwright_executable_path: str = ""
 
     gateway: GatewaySettings = field(default_factory=GatewaySettings)
 
@@ -229,6 +234,7 @@ def get_settings() -> Settings:
         ),
         apply_dry_run_only=_env_bool("APPLY_DRY_RUN_ONLY", False),
         playwright_headless=_env_bool("PLAYWRIGHT_HEADLESS", True),
+        playwright_executable_path=_env("PLAYWRIGHT_EXECUTABLE_PATH"),
         gateway=gateway,
     )
 
