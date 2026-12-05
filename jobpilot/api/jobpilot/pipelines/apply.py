@@ -268,6 +268,11 @@ async def resume_after_approval(
                 artifacts,
             )
 
+    await ctx.phase(
+        f"Submitted {submitted} application(s)"
+        + (f", {failed} left for you" if failed else ""),
+        1.0,
+    )
     await ctx.log.result(
         f"Done: {submitted} submitted, {failed} need you to finish them."
     )
