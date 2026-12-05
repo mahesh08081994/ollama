@@ -318,7 +318,16 @@ function JobReview({ job }: { job: ScoredJob }) {
         <p className="text-[10px] text-ink-soft/70">
           The critic moved this {job.critic_adjustment > 0 ? "up" : "down"} by{" "}
           {Math.abs(Math.round(job.critic_adjustment))} points from{" "}
-          {Math.round(job.interview_likelihood_before_critique ?? 0)}%.
+          {/* Derived, not defaulted. The field is only present on a payload
+              fresh from merge_assessment; job_scores has no column for it, so
+              a reloaded shortlist arrives without it. `?? 0` printed "from
+              0%" — a precise, confident, wrong number — where subtracting the
+              adjustment from the final score gives the right one every time. */}
+          {Math.round(
+            job.interview_likelihood_before_critique ??
+              (job.interview_likelihood ?? 0) - job.critic_adjustment,
+          )}
+          %.
         </p>
       )}
 
