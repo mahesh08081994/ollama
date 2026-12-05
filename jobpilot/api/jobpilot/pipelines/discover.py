@@ -28,7 +28,7 @@ from ..agents.sources import RawJob, SourceOutcome, active_sources, dedupe, fetc
 from ..config import get_settings
 from ..models import Preferences
 from ..services.history import build_digest
-from .base import RunContext, json_safe
+from .base import PipelineError, RunContext, json_safe
 
 log = logging.getLogger(__name__)
 
@@ -79,7 +79,7 @@ async def run(ctx: RunContext) -> dict[str, Any]:
     for name, reason in skipped:
         await ctx.log.warn(f"Source '{name}' skipped: {reason}")
     if not sources:
-        raise RuntimeError(
+        raise PipelineError(
             "No job sources are enabled. Set COMPANY_BOARDS (e.g. "
             "'greenhouse:stripe,lever:netflix') or ENABLED_SOURCES, or add "
             "credentials for Adzuna/Jooble/USAJobs."
@@ -105,7 +105,7 @@ async def run(ctx: RunContext) -> dict[str, Any]:
 
     if not raw_jobs:
         detail = "; ".join(f"{k}: {v}" for k, v in source_errors.items())
-        raise RuntimeError(
+        raise PipelineError(
             "No listings came back from any source."
             + (f" Errors: {detail}" if detail else "")
         )

@@ -296,7 +296,6 @@ class TestBadPaths:
             "nonsense",
             "experience",
             "experience/0",
-            "experience/0/bullets",
             "experience/x/bullets/0",
             "experience/0/bullets/x",
             "../../etc/passwd",
@@ -382,3 +381,89 @@ class TestValidity:
         )
         assert outcome.applied == []
         assert patched == ResumeContent()
+
+
+class TestWholeListReplacement:
+    """Replacing a whole string list in one edit.
+
+    The writer reaches for this naturally — swapping a role's tech list is
+    one change, not four — and a live run had two good suggestions rejected
+    as unapplicable before this was supported.
+    """
+
+    def test_replace_a_tech_list_from_a_comma_separated_line(self, resume):
+        patched, outcome = apply_suggestions(
+            resume, [suggestion("experience/0/tech", "Python, PostgreSQL, Amazon ECS")]
+        )
+        assert outcome.applied, outcome.skipped
+        assert patched.experience[0].tech == ["Python", "PostgreSQL", "Amazon ECS"]
+
+    def test_replace_a_skills_group_from_a_json_array(self, resume):
+        patched, outcome = apply_suggestions(
+            resume, [suggestion("skills/1/items", '["Kubernetes", "Pulumi"]')]
+        )
+        assert outcome.applied
+        assert patched.skills[1].items == ["Kubernetes", "Pulumi"]
+
+    def test_blank_entries_are_dropped(self, resume):
+        patched, _ = apply_suggestions(
+            resume, [suggestion("experience/0/tech", "Python, , PostgreSQL,  ")]
+        )
+        assert patched.experience[0].tech == ["Python", "PostgreSQL"]
+
+    def test_an_empty_replacement_is_refused(self, resume):
+        before = list(resume.experience[0].tech)
+        patched, outcome = apply_suggestions(
+            resume, [suggestion("experience/0/tech", "   ")]
+        )
+        assert outcome.applied == []
+        assert "no replacement items" in outcome.skipped[0][1]
+        assert patched.experience[0].tech == before
+
+    def test_malformed_json_is_refused(self, resume):
+        _, outcome = apply_suggestions(
+            resume, [suggestion("experience/0/tech", '["broken')]
+        )
+        assert outcome.applied == []
+        assert "not valid JSON" in outcome.skipped[0][1]
+
+    def test_remove_clears_the_list(self, resume):
+        patched, outcome = apply_suggestions(
+            resume, [suggestion("experience/0/tech", "", kind="remove")]
+        )
+        assert outcome.applied
+        assert patched.experience[0].tech == []
+
+    def test_an_unknown_list_is_still_refused(self, resume):
+        _, outcome = apply_suggestions(resume, [suggestion("experience/0/salary", "100")])
+        assert outcome.applied == []
+
+    def test_an_out_of_range_entry_is_refused(self, resume):
+        _, outcome = apply_suggestions(resume, [suggestion("experience/9/tech", "Python")])
+        assert outcome.applied == []
+        assert "out of range" in outcome.skipped[0][1]
+
+    def test_a_whole_bullet_list_can_be_replaced(self, resume):
+        """Previously unsupported; now a legitimate one-edit rewrite."""
+        patched, outcome = apply_suggestions(
+            resume,
+            [suggestion("experience/0/bullets", '["One bullet.", "Two bullets."]')],
+        )
+        assert outcome.applied
+        assert patched.experience[0].bullets == ["One bullet.", "Two bullets."]
+
+    def test_indexed_access_still_works(self, resume):
+        """The three-segment form must not shadow the four-segment one."""
+        patched, outcome = apply_suggestions(
+            resume, [suggestion("experience/0/tech/0", "Rust")]
+        )
+        assert outcome.applied
+        assert patched.experience[0].tech[0] == "Rust"
+
+    def test_appending_still_works(self, resume):
+        count = len(resume.experience[0].tech)
+        patched, outcome = apply_suggestions(
+            resume, [suggestion("experience/0/tech/-", "Pulumi", kind="add")]
+        )
+        assert outcome.applied
+        assert len(patched.experience[0].tech) == count + 1

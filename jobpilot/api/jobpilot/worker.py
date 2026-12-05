@@ -29,6 +29,7 @@ from .pipelines.base import (
     load_context,
     mark_cancelled,
     mark_done,
+    PipelineError,
     mark_failed,
     mark_running,
 )
@@ -46,6 +47,19 @@ PIPELINES: dict[str, tuple[PipelineFn, ResumeFn]] = {
 
 HEARTBEAT_INTERVAL_S = 60.0
 _shutdown = asyncio.Event()
+
+
+
+def describe(exc: BaseException) -> str:
+    """Turn an exception into something worth showing the user.
+
+    A PipelineError's message was written for a person, so it is shown as
+    written. Anything else is a bug, where the class name is often the only
+    informative part — "KeyError: 'title'" says more than "'title'".
+    """
+    if isinstance(exc, PipelineError):
+        return str(exc) or "the run failed without saying why"
+    return f"{type(exc).__name__}: {exc}"
 
 
 async def handle_task(task: dict[str, Any]) -> None:
@@ -94,8 +108,8 @@ async def handle_task(task: dict[str, Any]) -> None:
         return
     except Exception as exc:  # noqa: BLE001 - the run's failure is its result
         log.exception("run %s failed", run_id)
-        await ctx.log.error(f"{type(exc).__name__}: {exc}")
-        await mark_failed(run_id, f"{type(exc).__name__}: {exc}")
+        await ctx.log.error(describe(exc))
+        await mark_failed(run_id, describe(exc))
         return
 
     await mark_done(run_id, result)
@@ -147,9 +161,9 @@ async def _with_heartbeat(task: dict[str, Any]) -> None:
         await queue.complete(int(task["id"]))
     except Exception as exc:  # noqa: BLE001
         log.exception("task %s raised", task["id"])
-        retrying = await queue.fail(int(task["id"]), f"{type(exc).__name__}: {exc}")
+        retrying = await queue.fail(int(task["id"]), describe(exc))
         if not retrying:
-            await mark_failed(str(task["run_id"]), f"{type(exc).__name__}: {exc}")
+            await mark_failed(str(task["run_id"]), describe(exc))
     finally:
         stop.set()
         with contextlib.suppress(asyncio.CancelledError):

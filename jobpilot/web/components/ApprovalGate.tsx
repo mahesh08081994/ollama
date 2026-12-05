@@ -29,6 +29,7 @@ export function ApprovalGate({
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const unapplicable = items.length - applicableIds.length;
 
   const toggle = (id: string) =>
     setSelected((previous) => {
@@ -62,9 +63,30 @@ export function ApprovalGate({
         <div>
           <h3 className="text-sm font-semibold">Your decision</h3>
           <p className="mt-0.5 text-xs text-ink-soft">{approval.summary}</p>
+          {approval.payload?.summary_of_changes && (
+            <p className="mt-1 max-w-2xl text-xs leading-relaxed text-ink-soft/85">
+              {approval.payload.summary_of_changes}
+            </p>
+          )}
         </div>
-        <Badge tone="warn">{selected.size} of {items.length} selected</Badge>
+        <div className="flex shrink-0 items-center gap-2">
+          {approval.payload?.ats && (
+            <Badge tone={approval.payload.ats.score >= 75 ? "good" : "warn"}>
+              ATS {Math.round(approval.payload.ats.score)} today
+            </Badge>
+          )}
+          <Badge tone="warn">
+            {selected.size} of {items.length} selected
+          </Badge>
+        </div>
       </div>
+
+      {unapplicable > 0 && (
+        <p className="mb-3 rounded-lg border border-line bg-panel px-3 py-2 text-xs text-ink-soft">
+          {unapplicable} suggestion{unapplicable === 1 ? "" : "s"} cannot be applied to the
+          resume as it stands. They are shown below with the reason, rather than dropped.
+        </p>
+      )}
 
       <ErrorNote message={error} onDismiss={() => setError("")} />
 
@@ -92,6 +114,27 @@ export function ApprovalGate({
             </li>
           ))}
         </ul>
+      )}
+
+      {(approval.payload?.mining_questions?.length ?? 0) > 0 && (
+        <details className="mt-3 rounded-lg border border-line bg-panel px-3 py-2">
+          <summary className="cursor-pointer text-xs font-medium">
+            {approval.payload.mining_questions!.length} thing
+            {approval.payload.mining_questions!.length === 1 ? "" : "s"} the agents could not
+            work out
+          </summary>
+          <ul className="mt-2 space-y-1">
+            {approval.payload.mining_questions!.map((question, index) => (
+              <li key={index} className="text-[11px] leading-relaxed text-ink-soft">
+                • {question}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2 text-[11px] leading-relaxed text-ink-soft/75">
+            Answering these in the Chat tab gives the next run harder evidence to work from.
+            Nothing here is guessed on your behalf.
+          </p>
+        </details>
       )}
 
       <div className="mt-3 space-y-2">

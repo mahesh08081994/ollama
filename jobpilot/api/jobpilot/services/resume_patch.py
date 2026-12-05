@@ -160,6 +160,23 @@ def _apply_one(data: dict[str, Any], suggestion: dict[str, Any]) -> None:
         data["contact"][segments[1]] = "" if kind == "remove" else after.strip()
         return
 
+    # Whole-list replace: "experience/0/tech", "skills/1/items".
+    # The writer reaches for this naturally — replacing a tech list wholesale
+    # is one edit, not four — and rejecting it threw away good suggestions.
+    if len(segments) == 3 and segments[2] != "-":
+        container, raw_index, leaf = segments
+        if (container, leaf) in STRING_LISTS and raw_index.isdigit():
+            items = _string_list(data, container, int(raw_index), leaf)
+            if kind == "remove":
+                items.clear()
+                return
+            replacement = _string_items(after)
+            if not replacement:
+                raise PatchError(f"{path} rewrite has no replacement items")
+            _warn_on_stale_before(", ".join(items), before, path)
+            items[:] = replacement
+            return
+
     container, index, leaf, leaf_index = _resolve(segments)
 
     # String-list operations: experience/0/bullets/2, experience/0/bullets/-
@@ -188,6 +205,22 @@ def _apply_one(data: dict[str, Any], suggestion: dict[str, Any]) -> None:
         return
 
     raise PatchError(f"unsupported path {path!r}")
+
+
+def _string_items(after: str) -> list[str]:
+    """Parse a whole-list replacement: a JSON array, or a comma-separated line."""
+    text = after.strip()
+    if not text:
+        return []
+    if text.startswith("["):
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise PatchError(f"list replacement is not valid JSON: {exc}") from exc
+        if not isinstance(parsed, list):
+            raise PatchError("list replacement must be a JSON array")
+        return [str(item).strip() for item in parsed if str(item).strip()]
+    return [part.strip() for part in text.split(",") if part.strip()]
 
 
 def _resolve(segments: list[str]) -> tuple[str, int, str, str]:

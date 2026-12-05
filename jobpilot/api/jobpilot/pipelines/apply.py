@@ -33,7 +33,7 @@ from ..config import get_settings
 from ..models import ResumeContent
 from ..services import browser, resume_io
 from ..services.storage import get_storage, safe_key
-from .base import RunContext, json_safe
+from .base import PipelineError, RunContext, json_safe
 
 log = logging.getLogger(__name__)
 
@@ -49,14 +49,14 @@ async def run(ctx: RunContext) -> dict[str, Any]:
     if not job_ids:
         job_ids = await _jobs_from_last_discovery(ctx)
     if not job_ids:
-        raise RuntimeError(
+        raise PipelineError(
             "No jobs selected. Run Find Jobs, approve a shortlist, then press "
             "Start here."
         )
 
     resume_id, master = await ctx.master_resume()
     if master is None:
-        raise RuntimeError(
+        raise PipelineError(
             "No master resume yet. Run Build Resume first — applying without "
             "one would send a blank application."
         )

@@ -370,8 +370,20 @@ suggestion."""
         if findings:
             sections.append(
                 "<mined_findings>\n"
-                "Evidence from the candidate's own history. Items with "
-                "already_on_resume=false are candidates for addition.\n"
+                "Evidence from the candidate's own history, with the quotes "
+                "it came from. A number, a role or a scope inside a quote is "
+                "established fact you may use: these are the candidate's own "
+                "words about their own work.\n"
+                "already_on_resume=false means the resume does not mention "
+                "this at all — consider adding it.\n"
+                "already_on_resume=true means the resume mentions the topic, "
+                "NOT that it says as much as the evidence does. Compare them. "
+                "If the evidence carries a number, a scope or an ownership "
+                "level the resume leaves out, strengthening that line is "
+                "usually the single most valuable change you can make — a "
+                "vague line about work the candidate can actually quantify is "
+                "exactly what loses them the screen. Do not ask the candidate "
+                "for a figure that is already quoted here.\n"
                 + _render_findings(findings)
                 + "\n</mined_findings>"
             )
@@ -615,21 +627,31 @@ strongest match. Three short paragraphs."""
 
 
 def _render_findings(findings: list[dict[str, Any]]) -> str:
+    """Render mined findings for the writer, quotes included.
+
+    The quote is the point. Without it the writer sees only the miner's
+    paraphrase, and then declines to use facts that are sitting right there —
+    in testing it wrote "a before/after failure rate is not in the material"
+    about a conversation where the candidate had said "we were at 2.1% and
+    got it to 0.4%". A writer told to cite its evidence has to be shown the
+    evidence, not a summary of it.
+    """
     lines: list[str] = []
     for finding in findings[:40]:
-        evidence = finding.get("evidence") or []
-        source = ""
-        if evidence:
-            first = evidence[0]
-            source = f" [from {first.get('source')}: {first.get('reference')}]"
         lines.append(
             f"- ({finding.get('kind')}, confidence "
             f"{finding.get('confidence')}, on_resume="
             f"{finding.get('already_on_resume')}) "
             f"{finding.get('statement')}"
             f"{' — ' + finding['detail'] if finding.get('detail') else ''}"
-            f"{source}"
         )
+        for item in (finding.get("evidence") or [])[:3]:
+            quote = (item.get("quote") or "").strip()
+            reference = f"{item.get('source')}: {item.get('reference')}"
+            if quote:
+                lines.append(f'    [{reference}] "{quote[:400]}"')
+            else:
+                lines.append(f"    [{reference}]")
     return "\n".join(lines) or "(none)"
 
 

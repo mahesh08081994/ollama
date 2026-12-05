@@ -6,6 +6,7 @@ import type {
   Job,
   Pipeline,
   Preferences,
+  ResumeDetail,
   ResumeVersion,
   Run,
   RunEvent,
@@ -110,8 +111,7 @@ export const api = {
   job: (jobId: string) => request<Job & Record<string, unknown>>(`/jobs/${jobId}`),
 
   resumes: () => request<{ resumes: ResumeVersion[] }>("/resumes"),
-  resume: (resumeId: string) =>
-    request<ResumeVersion & { content: Record<string, unknown> }>(`/resumes/${resumeId}`),
+  resume: (resumeId: string) => request<ResumeDetail>(`/resumes/${resumeId}`),
   makeMaster: (resumeId: string) =>
     request<{ id: string; version: number }>(`/resumes/${resumeId}/make-master`, {
       method: "POST",

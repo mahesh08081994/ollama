@@ -29,7 +29,7 @@ from ..services.history import build_digest, mark_mined
 from ..services.resume_io import parse_document
 from ..services.resume_patch import apply_suggestions, diff_preview
 from ..services.storage import get_storage
-from .base import RunContext, json_safe
+from .base import PipelineError, RunContext, json_safe
 
 log = logging.getLogger(__name__)
 
@@ -46,7 +46,7 @@ async def run(ctx: RunContext) -> dict[str, Any]:
     if upload_id or resume is None:
         upload = await _latest_upload(ctx.user_id, upload_id)
         if upload is None:
-            raise RuntimeError(
+            raise PipelineError(
                 "No resume uploaded yet. Upload a PDF or DOCX, then press Start."
             )
         parsed_doc = await _read_upload(upload)
@@ -60,7 +60,7 @@ async def run(ctx: RunContext) -> dict[str, Any]:
             },
         )
         if not parsed_doc.text.strip():
-            raise RuntimeError(
+            raise PipelineError(
                 f"No text could be extracted from {upload['filename']}. If it is "
                 "a scan or a screenshot, an ATS cannot read it either — export a "
                 "real PDF from the document."
@@ -98,11 +98,13 @@ async def run(ctx: RunContext) -> dict[str, Any]:
         mining = await HistoryMinerAgent(
             ctx.gateway, ctx.log, user_id=ctx.user_id, run_id=ctx.run_id
         ).mine(resume=resume, conversation_digest=digest.text)
-        findings = [
-            finding
-            for finding in (mining.get("findings") or [])
-            if not finding.get("already_on_resume")
-        ]
+        # Every finding goes to the writer, including the ones the resume
+        # already mentions. `already_on_resume` means the topic appears, not
+        # that the line says as much as the evidence does — and the gap
+        # between "Helped reduce payment failures by adding retries" and
+        # "from 2.1% to 0.4%" is the most valuable edit the writer can make.
+        # Filtering those out here silently threw that away.
+        findings = list(mining.get("findings") or [])
     else:
         await ctx.log.info(
             "No chat history yet. Upload a claude.ai export, or just talk to "
@@ -255,7 +257,7 @@ async def resume_after_approval(
     await ctx.phase(f"Applying {len(approved)} approved change(s)", 0.9)
     row = await db.fetchrow("SELECT content FROM resumes WHERE id = $1", base_resume_id)
     if row is None:
-        raise RuntimeError("the resume this run was based on no longer exists")
+        raise PipelineError("the resume this run was based on no longer exists")
     base = ResumeContent.model_validate(row["content"])
 
     patched, outcome = apply_suggestions(base, approved)

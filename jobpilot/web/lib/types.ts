@@ -53,8 +53,14 @@ export interface ApprovalPayload {
   suggestions?: Suggestion[];
   jobs?: ApprovalJob[];
   applications?: PreparedApplication[];
-  ats_before?: AtsReport | null;
-  ats_after?: AtsReport | null;
+  /** The resume's ATS report as it stands today. There is no "after" until
+   *  the approved changes are applied. */
+  ats?: AtsReport | null;
+  ats_review?: Record<string, unknown> | null;
+  summary_of_changes?: string;
+  /** What the history miner could not work out and wants you to answer. */
+  mining_questions?: string[];
+  base_resume_id?: string;
   selected_ids?: string[];
   [key: string]: unknown;
 }
@@ -149,13 +155,23 @@ export interface Job {
   critic_adjustment?: number | null;
 }
 
+/** A row in the versions list. The list carries only the headline numbers;
+ *  the full report comes from GET /resumes/{id}. */
 export interface ResumeVersion {
   id: string;
   version: number;
   is_master: boolean;
   label?: string;
-  ats?: AtsReport | null;
+  tailored_for_job_id?: string | null;
+  ats_score?: number | null;
+  ats_grade?: string | null;
   created_at: string;
+}
+
+export interface ResumeDetail extends ResumeVersion {
+  ats?: AtsReport | null;
+  content?: Record<string, unknown>;
+  source_upload_id?: string | null;
 }
 
 export interface Application {

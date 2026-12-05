@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { useRun } from "@/lib/useRun";
-import type { AtsReport, ResumeVersion } from "@/lib/types";
+import type { AtsReport, ResumeDetail, ResumeVersion } from "@/lib/types";
 import { ApprovalGate } from "./ApprovalGate";
 import { RunSection } from "./RunSection";
 import { Badge, Button, Empty, ErrorNote, Panel } from "./ui";
@@ -11,6 +11,9 @@ import { Badge, Button, Empty, ErrorNote, Panel } from "./ui";
 export function ResumeSection() {
   const run = useRun("resume");
   const [versions, setVersions] = useState<ResumeVersion[]>([]);
+  // The list carries only score and grade; the issues and keyword coverage
+  // the panel shows come from the master's own record.
+  const [masterDetail, setMasterDetail] = useState<ResumeDetail | null>(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
 
@@ -18,6 +21,8 @@ export function ResumeSection() {
     try {
       const { resumes } = await api.resumes();
       setVersions(resumes);
+      const current = resumes.find((version) => version.is_master);
+      setMasterDetail(current ? await api.resume(current.id) : null);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     }
@@ -31,7 +36,6 @@ export function ResumeSection() {
     if (run.run?.status === "done") void load();
   }, [run.run?.status, load]);
 
-  const master = versions.find((version) => version.is_master);
   const hasResume = versions.length > 0;
 
   return (
@@ -80,7 +84,9 @@ export function ResumeSection() {
 
       <ErrorNote message={error} onDismiss={() => setError("")} />
 
-      {master?.ats && <AtsPanel report={master.ats} version={master.version} />}
+      {masterDetail?.ats && (
+        <AtsPanel report={masterDetail.ats} version={masterDetail.version} />
+      )}
 
       <Panel
         title="Versions"
@@ -96,9 +102,10 @@ export function ResumeSection() {
                   <span className="text-sm font-medium">v{version.version}</span>
                   {version.is_master && <Badge tone="good">current</Badge>}
                   {version.label && <span className="text-xs text-ink-soft">{version.label}</span>}
-                  {version.ats && (
-                    <Badge tone={version.ats.score >= 75 ? "good" : "warn"}>
-                      ATS {Math.round(version.ats.score)} · {version.ats.grade}
+                  {version.ats_score != null && (
+                    <Badge tone={version.ats_score >= 75 ? "good" : "warn"}>
+                      ATS {Math.round(version.ats_score)}
+                      {version.ats_grade ? ` · ${version.ats_grade}` : ""}
                     </Badge>
                   )}
                   <span className="text-[11px] text-ink-soft/70">

@@ -68,3 +68,40 @@ class TestStringify:
 
     def test_an_empty_row(self):
         assert stringify({}) == {}
+
+
+class TestErrorDescription:
+    """What the user is shown when a run fails."""
+
+    def test_a_pipeline_error_is_shown_as_written(self):
+        from jobpilot.pipelines.base import PipelineError
+        from jobpilot.worker import describe
+
+        message = (
+            "No listings came back from any source. Check COMPANY_BOARDS, or "
+            "add credentials for an aggregator."
+        )
+        assert describe(PipelineError(message)) == message
+        assert "PipelineError" not in describe(PipelineError(message))
+
+    def test_a_bug_keeps_its_class_name(self):
+        """"KeyError: 'title'" says more than "'title'"."""
+        from jobpilot.worker import describe
+
+        assert describe(KeyError("title")) == "KeyError: 'title'"
+        assert describe(ValueError("bad input")) == "ValueError: bad input"
+
+    def test_an_empty_pipeline_error_still_says_something(self):
+        from jobpilot.pipelines.base import PipelineError
+        from jobpilot.worker import describe
+
+        assert describe(PipelineError()) == "the run failed without saying why"
+
+    def test_a_subclass_of_pipeline_error_is_also_shown_bare(self):
+        from jobpilot.pipelines.base import PipelineError
+        from jobpilot.worker import describe
+
+        class ApplyBlocked(PipelineError):
+            pass
+
+        assert describe(ApplyBlocked("this board forbids it")) == "this board forbids it"

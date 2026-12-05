@@ -21,6 +21,16 @@ from ..models import Preferences, ResumeContent
 log = logging.getLogger(__name__)
 
 
+class PipelineError(Exception):
+    """A run failed for a reason the user should read.
+
+    Distinct from a bug. The worker shows a bug as "KeyError: 'title'",
+    because the class name is the only part that means anything there. This
+    carries a message already written for a person, so it is shown bare —
+    "RuntimeError:" in front of an explanation only makes it look broken.
+    """
+
+
 class RunCancelled(Exception):
     """The user pressed Stop."""
 
