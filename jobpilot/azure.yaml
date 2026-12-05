@@ -1,0 +1,59 @@
+# azd project. `azd up` provisions the infrastructure and deploys all three
+# services; `azd deploy <service>` redeploys one.
+name: jobpilot
+metadata:
+  template: jobpilot@0.1.0
+
+infra:
+  provider: bicep
+  path: infra
+
+services:
+  api:
+    project: ./api
+    language: docker
+    host: containerapp
+    docker:
+      path: Dockerfile
+      context: .
+
+  worker:
+    project: ./api
+    language: docker
+    host: containerapp
+    docker:
+      path: Dockerfile.worker
+      context: .
+
+  web:
+    project: ./web
+    language: docker
+    host: containerapp
+    docker:
+      path: Dockerfile
+      context: .
+
+hooks:
+  postprovision:
+    shell: sh
+    continueOnError: false
+    run: |
+      echo ""
+      echo "Provisioned. One thing left: JobPilot has no Claude credential yet."
+      echo ""
+      if [ "${CLAUDE_GATEWAY_MODE:-cli}" = "cli" ]; then
+        echo "  1. Run 'claude setup-token' on your own machine."
+        echo "  2. az keyvault secret set \\"
+        echo "       --vault-name $AZURE_KEY_VAULT_NAME \\"
+        echo "       --name claude-credential --value <the token>"
+      else
+        echo "  az keyvault secret set \\"
+        echo "    --vault-name $AZURE_KEY_VAULT_NAME \\"
+        echo "    --name claude-credential --value <your Anthropic API key>"
+      fi
+      echo ""
+      echo "Then restart the apps so they pick it up:"
+      echo "  az containerapp revision restart -n jobpilot-api -g \$AZURE_RESOURCE_GROUP"
+      echo ""
+      echo "Check it with: curl \$SERVICE_API_URI/api/status/claude"
+      echo ""
